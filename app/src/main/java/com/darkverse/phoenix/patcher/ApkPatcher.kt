@@ -57,8 +57,8 @@ object ApkPatcher {
 
             val isSplit = apkFiles.size > 1
             onProgress(
-                if (isSplit) "2/4 Merging ${apkFiles.size} split APKs + 4-byte aligning..."
-                else "2/4 Extracting base APK + 4-byte aligning..."
+                if (isSplit) "2/4 Merging ${apkFiles.size} splits + fixing manifest + injecting loader..."
+                else "2/4 Extracting base APK + injecting loader..."
             )
 
             val streams = apkFiles.map { FileInputStream(it) }
@@ -88,7 +88,7 @@ object ApkPatcher {
             val inputStream = context.contentResolver.openInputStream(apkUri)
                 ?: return PatchResult(false, "Cannot open selected APK file.")
 
-            onProgress("2/4 Injecting Phoenix config & aligning...")
+            onProgress("2/4 Fixing manifest + injecting Phoenix loader...")
             val result = mergeStreamsPatchAndSign(
                 context = context,
                 apkStreams = listOf(inputStream),
@@ -126,6 +126,7 @@ object ApkPatcher {
 
         var engine = "Java / Kotlin / Web"
         val addedEntries = HashSet<String>()
+        var maxDexIndex = 1
 
         CountingOutputStream(BufferedOutputStream(FileOutputStream(unsignedApk))).use { cos ->
             ZipOutputStream(cos).use { zos ->
@@ -142,6 +143,12 @@ object ApkPatcher {
                                 name.contains("libUE4.so", ignoreCase = true) || name.contains("libUnreal.so", ignoreCase = true) -> engine = "Unreal Engine"
                             }
 
+                            if (name.matches(Regex("classes\\d*\\.dex"))) {
+                                val numPart = name.removePrefix("classes").removeSuffix(".dex")
+                                val idx = if (numPart.isEmpty()) 1 else (numPart.toIntOrNull() ?: 1)
+                                if (idx > maxDexIndex) maxDexIndex = idx
+                            }
+
                             val isSignature = name.startsWith("META-INF/", ignoreCase = true) &&
                                 (name.endsWith(".SF", true) ||
                                  name.endsWith(".RSA", true) ||
@@ -151,9 +158,12 @@ object ApkPatcher {
 
                             if (!isSignature && name != "assets/phoenix_mod.json" && !entry.isDirectory) {
                                 if (addedEntries.add(name)) {
-                                    val bytes = zis.readBytes()
-                                    val mustStore = name == "resources.arsc" || name.endsWith(".so", ignoreCase = true)
+                                    var bytes = zis.readBytes()
+                                    if (name == "AndroidManifest.xml") {
+                                        bytes = ManifestFixer.stripSplitFlags(bytes)
+                                    }
 
+                                    val mustStore = name == "resources.arsc" || name.endsWith(".so", ignoreCase = true)
                                     val newEntry = ZipEntry(name)
                                     if (mustStore) {
                                         newEntry.method = ZipEntry.STORED
@@ -162,15 +172,13 @@ object ApkPatcher {
                                         val crc = CRC32().apply { update(bytes) }
                                         newEntry.crc = crc.value
 
-                                        // 4-byte zipalign padding for Android 11+ (16KB/4KB safe alignment for .so & resources.arsc)
                                         val align = if (name.endsWith(".so", ignoreCase = true)) 4096L else 4L
                                         val nameBytesLen = name.toByteArray(Charsets.UTF_8).size
                                         val headerStart = cos.count
                                         val dataStartWithoutExtra = headerStart + 30L + nameBytesLen
                                         val remainder = dataStartWithoutExtra % align
                                         if (remainder != 0L) {
-                                            val padLen = (align - remainder).toInt()
-                                            newEntry.extra = ByteArray(padLen)
+                                            newEntry.extra = ByteArray((align - remainder).toInt())
                                         }
                                     }
                                     zos.putNextEntry(newEntry)
@@ -189,6 +197,16 @@ object ApkPatcher {
                 zos.putNextEntry(modEntry)
                 zos.write(profileJson.toByteArray(Charsets.UTF_8))
                 zos.closeEntry()
+
+                // Inject compiled PhoenixLoader as next free classesN.dex
+                runCatching {
+                    val loaderBytes = context.assets.open("phoenix_loader.dex").readBytes()
+                    val nextDexName = "classes${maxDexIndex + 1}.dex"
+                    val dexEntry = ZipEntry(nextDexName)
+                    zos.putNextEntry(dexEntry)
+                    zos.write(loaderBytes)
+                    zos.closeEntry()
+                }
             }
         }
 
@@ -212,7 +230,7 @@ object ApkPatcher {
         onProgress("4/4 Cleaning temp files...")
         unsignedApk.delete()
 
-        val splitTag = if (isMergedSplit) " (Split APKs Merged + Aligned)" else " (Aligned)"
+        val splitTag = if (isMergedSplit) " (Split Fixed + Loader)" else " (Loader Injected)"
         return PatchResult(
             success = true,
             message = "Ready$splitTag! Engine: $engine",

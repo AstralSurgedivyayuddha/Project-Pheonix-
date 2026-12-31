@@ -42,6 +42,7 @@ object ApkPatcher {
         context: Context,
         packageName: String,
         profileJson: String,
+        hexRule: HexPatchRule? = null,
         onProgress: (String) -> Unit
     ): PatchResult {
         return try {
@@ -57,8 +58,8 @@ object ApkPatcher {
 
             val isSplit = apkFiles.size > 1
             onProgress(
-                if (isSplit) "2/4 Merging ${apkFiles.size} splits + fixing manifest + injecting loader..."
-                else "2/4 Extracting base APK + injecting loader..."
+                if (isSplit) "2/4 Merging ${apkFiles.size} splits + patching + hooking DEX..."
+                else "2/4 Extracting base APK + patching + hooking DEX..."
             )
 
             val streams = apkFiles.map { FileInputStream(it) }
@@ -68,6 +69,7 @@ object ApkPatcher {
                 outputPrefix = packageName.substringAfterLast('.'),
                 profileJson = profileJson,
                 isMergedSplit = isSplit,
+                hexRule = hexRule,
                 onProgress = onProgress
             )
             streams.forEach { runCatching { it.close() } }
@@ -81,6 +83,7 @@ object ApkPatcher {
         context: Context,
         apkUri: Uri,
         profileJson: String,
+        hexRule: HexPatchRule? = null,
         onProgress: (String) -> Unit
     ): PatchResult {
         return try {
@@ -88,13 +91,14 @@ object ApkPatcher {
             val inputStream = context.contentResolver.openInputStream(apkUri)
                 ?: return PatchResult(false, "Cannot open selected APK file.")
 
-            onProgress("2/4 Fixing manifest + injecting Phoenix loader...")
+            onProgress("2/4 Fixing manifest + patching + hooking DEX...")
             val result = mergeStreamsPatchAndSign(
                 context = context,
                 apkStreams = listOf(inputStream),
                 outputPrefix = "custom",
                 profileJson = profileJson,
                 isMergedSplit = false,
+                hexRule = hexRule,
                 onProgress = onProgress
             )
             runCatching { inputStream.close() }
@@ -110,6 +114,7 @@ object ApkPatcher {
         outputPrefix: String,
         profileJson: String,
         isMergedSplit: Boolean,
+        hexRule: HexPatchRule?,
         onProgress: (String) -> Unit
     ): PatchResult {
         val cacheDir = File(context.cacheDir, "phoenix_patch").apply {
@@ -127,6 +132,8 @@ object ApkPatcher {
         var engine = "Java / Kotlin / Web"
         val addedEntries = HashSet<String>()
         var maxDexIndex = 1
+        var wasHooked = false
+        var wasHexPatched = false
 
         CountingOutputStream(BufferedOutputStream(FileOutputStream(unsignedApk))).use { cos ->
             ZipOutputStream(cos).use { zos ->
@@ -143,7 +150,8 @@ object ApkPatcher {
                                 name.contains("libUE4.so", ignoreCase = true) || name.contains("libUnreal.so", ignoreCase = true) -> engine = "Unreal Engine"
                             }
 
-                            if (name.matches(Regex("classes\\d*\\.dex"))) {
+                            val isDex = name.matches(Regex("classes\\d*\\.dex"))
+                            if (isDex) {
                                 val numPart = name.removePrefix("classes").removeSuffix(".dex")
                                 val idx = if (numPart.isEmpty()) 1 else (numPart.toIntOrNull() ?: 1)
                                 if (idx > maxDexIndex) maxDexIndex = idx
@@ -159,8 +167,29 @@ object ApkPatcher {
                             if (!isSignature && name != "assets/phoenix_mod.json" && !entry.isDirectory) {
                                 if (addedEntries.add(name)) {
                                     var bytes = zis.readBytes()
+
                                     if (name == "AndroidManifest.xml") {
                                         bytes = ManifestFixer.stripSplitFlags(bytes)
+                                    }
+
+                                    // Apply optional Hex Patch to matching .so library
+                                    if (hexRule != null && hexRule.libraryName.isNotBlank() &&
+                                        name.endsWith(hexRule.libraryName.trim(), ignoreCase = true)
+                                    ) {
+                                        val (patchedBytes, applied) = HexPatcher.applyPatch(bytes, hexRule)
+                                        if (applied) {
+                                            bytes = patchedBytes
+                                            wasHexPatched = true
+                                        }
+                                    }
+
+                                    // Auto-hook first matching Activity onCreate() once
+                                    if (isDex && !wasHooked) {
+                                        val (hookedBytes, success) = DexHooker.hookActivityOnCreate(bytes, cacheDir)
+                                        if (success) {
+                                            bytes = hookedBytes
+                                            wasHooked = true
+                                        }
                                     }
 
                                     val mustStore = name == "resources.arsc" || name.endsWith(".so", ignoreCase = true)
@@ -198,7 +227,7 @@ object ApkPatcher {
                 zos.write(profileJson.toByteArray(Charsets.UTF_8))
                 zos.closeEntry()
 
-                // Inject compiled PhoenixLoader as next free classesN.dex
+                // Inject compiled interactive PhoenixLoader as next free classesN.dex
                 runCatching {
                     val loaderBytes = context.assets.open("phoenix_loader.dex").readBytes()
                     val nextDexName = "classes${maxDexIndex + 1}.dex"
@@ -230,7 +259,9 @@ object ApkPatcher {
         onProgress("4/4 Cleaning temp files...")
         unsignedApk.delete()
 
-        val splitTag = if (isMergedSplit) " (Split Fixed + Loader)" else " (Loader Injected)"
+        val hexTag = if (wasHexPatched) " + Hex Patched" else ""
+        val hookTag = if (wasHooked) " + Auto-Hooked" else " + Loader"
+        val splitTag = if (isMergedSplit) " (Split Fixed$hookTag$hexTag)" else " ($hookTag$hexTag)"
         return PatchResult(
             success = true,
             message = "Ready$splitTag! Engine: $engine",

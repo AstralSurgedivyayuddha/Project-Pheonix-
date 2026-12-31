@@ -50,7 +50,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             val context = LocalContext.current
-            PhoenixStudioV20(
+            PhoenixStudioV21(
                 onLaunchOverlay = {
                     if (!Settings.canDrawOverlays(this)) {
                         Toast.makeText(this, "Overlay permission ON karo", Toast.LENGTH_SHORT).show()
@@ -79,11 +79,18 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-data class ReconApp(val name: String, val pkg: String, val engineHint: String, val arch: String, val isNativeOrEngine: Boolean)
+data class ReconApp(
+    val name: String,
+    val pkg: String,
+    val engineHint: String,
+    val arch: String,
+    val isNativeOrEngine: Boolean,
+    val isSplitApk: Boolean
+)
 
 @SuppressLint("SetJavaScriptEnabled", "UnspecifiedRegisterReceiverFlag")
 @Composable
-fun PhoenixStudioV20(
+fun PhoenixStudioV21(
     onLaunchOverlay: () -> Unit,
     onStopOverlay: () -> Unit,
     onReloadOverlay: () -> Unit
@@ -103,6 +110,30 @@ fun PhoenixStudioV20(
         )
     }
 
+    // Scan installed user apps once for both Patcher & Recon
+    val scannedApps = remember {
+        val pm = context.packageManager
+        val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+            .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 }
+        apps.map { app ->
+            val name = pm.getApplicationLabel(app).toString()
+            val nativeDir = app.nativeLibraryDir ?: ""
+            val libs = File(nativeDir).list()?.toList() ?: emptyList()
+            val engine = when {
+                libs.any { it.contains("il2cpp", true) } -> "Unity (IL2CPP)"
+                libs.any { it.contains("unity", true) } -> "Unity (Mono)"
+                libs.any { it.contains("godot", true) } -> "Godot"
+                libs.any { it.contains("UE4", true) || it.contains("Unreal", true) } -> "Unreal"
+                libs.isNotEmpty() -> "Native (${libs.size} libs)"
+                else -> "Java / Web / Kotlin"
+            }
+            val isEngine = libs.isNotEmpty()
+            val arch = if (nativeDir.contains("64")) "arm64-v8a" else "32-bit / Universal"
+            val hasSplits = !app.splitSourceDirs.isNullOrEmpty()
+            ReconApp(name, app.packageName, engine, arch, isEngine, hasSplits)
+        }.sortedBy { it.name.lowercase() }
+    }
+
     // Easy Builder states
     var newModLabel by remember { mutableStateOf("") }
     var newModJs by remember { mutableStateOf("document.body.style.filter='invert(1)';") }
@@ -113,16 +144,28 @@ fun PhoenixStudioV20(
     var onlyGamesNative by remember { mutableStateOf(false) }
 
     // Auto-Patcher states
-    var selectedApkUri by remember { mutableStateOf<Uri?>(null) }
-    var patchStatus by remember { mutableStateOf("Pick an offline .apk to patch & sign.") }
+    var patchAppSearch by remember { mutableStateOf("") }
+    var patchStatus by remember { mutableStateOf("Select any installed game below OR pick an .apk file.") }
     var patchedOutputPath by remember { mutableStateOf<String?>(null) }
     var isPatching by remember { mutableStateOf(false) }
 
     val apkPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
-            selectedApkUri = uri
-            patchStatus = "APK Selected! Tap 'Auto-Patch & Sign'."
+            isPatching = true
             patchedOutputPath = null
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    ApkPatcher.inspectAndPatch(
+                        context = context,
+                        apkUri = uri,
+                        profileJson = jsonText,
+                        onProgress = { msg -> patchStatus = msg }
+                    )
+                }
+                isPatching = false
+                patchStatus = result.message
+                patchedOutputPath = result.outputPath
+            }
         }
     }
 
@@ -180,7 +223,7 @@ fun PhoenixStudioV20(
             .padding(14.dp)
     ) {
         Text("PROJECT PHOENIX", color = accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Text("v2.0 Auto-Patcher • Builder • Recon • Web Mod", color = Color.Gray, fontSize = 12.sp)
+        Text("v2.1 Auto-Extractor • Split-Merger • Patcher", color = Color.Gray, fontSize = 12.sp)
         Spacer(modifier = Modifier.height(10.dp))
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -316,70 +359,82 @@ fun PhoenixStudioV20(
                 }
             }
 
-            // TAB 1: 1-Tap Auto-Patcher & Signer
+            // TAB 1: 1-Tap Built-in Extractor + Split Merger + Auto-Patcher
             1 -> {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val matchingApps = scannedApps.filter {
+                    patchAppSearch.isBlank() ||
+                    it.name.contains(patchAppSearch, ignoreCase = true) ||
+                    it.pkg.contains(patchAppSearch, ignoreCase = true)
+                }
+
+                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Card(colors = CardDefaults.cardColors(containerColor = cardDark), shape = RoundedCornerShape(12.dp)) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("1-Tap APK Auto-Patcher", color = accent, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            Text(
-                                "Phone se koi bhi offline .apk select karo. Phoenix uska engine scan karega, active .phoenix config andar inject karega, aur v1+v2 sign karke ready APK bana dega.",
-                                color = Color.LightGray,
-                                fontSize = 12.sp
-                            )
-
-                            Button(
-                                onClick = { apkPicker.launch("application/vnd.android.package-archive") },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF282D3C)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(if (selectedApkUri == null) "1. Pick APK File" else "APK Selected (Change)", color = Color.White)
-                            }
-
-                            Button(
-                                onClick = {
-                                    val uri = selectedApkUri
-                                    if (uri == null) {
-                                        Toast.makeText(context, "Pehle ek APK file select karo", Toast.LENGTH_SHORT).show()
-                                        return@Button
-                                    }
-                                    isPatching = true
-                                    scope.launch {
-                                        val result = withContext(Dispatchers.IO) {
-                                            ApkPatcher.inspectAndPatch(
-                                                context = context,
-                                                apkUri = uri,
-                                                profileJson = jsonText,
-                                                onProgress = { msg ->
-                                                    patchStatus = msg
-                                                }
-                                            )
-                                        }
-                                        isPatching = false
-                                        patchStatus = result.message
-                                        patchedOutputPath = result.outputPath
-                                    }
-                                },
-                                enabled = !isPatching,
-                                colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(if (isPatching) "Patching..." else "2. Auto-Patch & Sign", color = Color.White)
-                            }
-
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("1-Tap Extract, Merge & Patch (No ZArchiver/SAI)", color = accent, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text("Status: $patchStatus", color = Color(0xFF00FF88), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                             if (isPatching) {
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = accent)
                             }
-
-                            Text("Status: $patchStatus", color = Color(0xFF00FF88), fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-
                             if (patchedOutputPath != null) {
                                 Text(
                                     "Saved at:\n$patchedOutputPath",
                                     color = Color.LightGray,
-                                    fontSize = 11.sp,
+                                    fontSize = 10.sp,
                                     fontFamily = FontFamily.Monospace
                                 )
+                            }
+                            OutlinedButton(
+                                onClick = { apkPicker.launch("application/vnd.android.package-archive") },
+                                enabled = !isPatching,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Or Pick External .apk File", color = Color.White, fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = patchAppSearch,
+                        onValueChange = { patchAppSearch = it },
+                        singleLine = true,
+                        label = { Text("Search installed game to auto-extract & patch...", fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 13.sp)
+                    )
+
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxSize()) {
+                        items(matchingApps) { app ->
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = cardDark),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !isPatching) {
+                                        isPatching = true
+                                        patchedOutputPath = null
+                                        scope.launch {
+                                            val result = withContext(Dispatchers.IO) {
+                                                ApkPatcher.extractMergeAndPatchInstalledApp(
+                                                    context = context,
+                                                    packageName = app.pkg,
+                                                    profileJson = jsonText,
+                                                    onProgress = { msg -> patchStatus = msg }
+                                                )
+                                            }
+                                            isPatching = false
+                                            patchStatus = result.message
+                                            patchedOutputPath = result.outputPath
+                                        }
+                                    }
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text(app.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text(
+                                        "${app.engineHint} • ${if (app.isSplitApk) "Split APKs (Auto-Merge)" else "Single APK"} • Tap to Patch",
+                                        color = accent,
+                                        fontSize = 11.sp
+                                    )
+                                }
                             }
                         }
                     }
@@ -388,28 +443,6 @@ fun PhoenixStudioV20(
 
             // TAB 2: Smart Recon with Search & Native Filter
             2 -> {
-                val scannedApps = remember {
-                    val pm = context.packageManager
-                    val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
-                        .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 }
-                    apps.map { app ->
-                        val name = pm.getApplicationLabel(app).toString()
-                        val nativeDir = app.nativeLibraryDir ?: ""
-                        val libs = File(nativeDir).list()?.toList() ?: emptyList()
-                        val engine = when {
-                            libs.any { it.contains("il2cpp", true) } -> "Unity (IL2CPP)"
-                            libs.any { it.contains("unity", true) } -> "Unity (Mono)"
-                            libs.any { it.contains("godot", true) } -> "Godot"
-                            libs.any { it.contains("UE4", true) || it.contains("Unreal", true) } -> "Unreal"
-                            libs.isNotEmpty() -> "Native (${libs.size} libs)"
-                            else -> "Java / Web / Kotlin"
-                        }
-                        val isEngine = libs.isNotEmpty()
-                        val arch = if (nativeDir.contains("64")) "arm64-v8a" else "32-bit / Universal"
-                        ReconApp(name, app.packageName, engine, arch, isEngine)
-                    }.sortedBy { it.name.lowercase() }
-                }
-
                 val filtered = scannedApps.filter { app ->
                     val matchSearch = reconSearch.isBlank() ||
                         app.name.contains(reconSearch, ignoreCase = true) ||

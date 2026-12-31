@@ -1,6 +1,7 @@
 package com.darkverse.phoenix.patcher
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.Environment
 import com.android.apksig.ApkSigner
@@ -8,6 +9,7 @@ import java.io.*
 import java.security.KeyStore
 import java.security.PrivateKey
 import java.security.cert.X509Certificate
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -21,6 +23,45 @@ data class PatchResult(
 
 object ApkPatcher {
 
+    fun extractMergeAndPatchInstalledApp(
+        context: Context,
+        packageName: String,
+        profileJson: String,
+        onProgress: (String) -> Unit
+    ): PatchResult {
+        return try {
+            onProgress("1/4 Locating installed APK & splits...")
+            val pm = context.packageManager
+            val appInfo: ApplicationInfo = pm.getApplicationInfo(packageName, 0)
+
+            val apkFiles = mutableListOf<File>()
+            apkFiles.add(File(appInfo.sourceDir))
+            appInfo.splitSourceDirs?.forEach { splitPath ->
+                apkFiles.add(File(splitPath))
+            }
+
+            val isSplit = apkFiles.size > 1
+            onProgress(
+                if (isSplit) "2/4 Merging ${apkFiles.size} split APKs + injecting mod..."
+                else "2/4 Extracting base APK + injecting mod..."
+            )
+
+            val streams = apkFiles.map { FileInputStream(it) }
+            val result = mergeStreamsPatchAndSign(
+                context = context,
+                apkStreams = streams,
+                outputPrefix = packageName.substringAfterLast('.'),
+                profileJson = profileJson,
+                isMergedSplit = isSplit,
+                onProgress = onProgress
+            )
+            streams.forEach { runCatching { it.close() } }
+            result
+        } catch (e: Exception) {
+            PatchResult(false, "Extract/Merge failed: ${e.message}")
+        }
+    }
+
     fun inspectAndPatch(
         context: Context,
         apkUri: Uri,
@@ -28,30 +69,55 @@ object ApkPatcher {
         onProgress: (String) -> Unit
     ): PatchResult {
         return try {
-            onProgress("1/4 Reading source APK...")
-            val cacheDir = File(context.cacheDir, "phoenix_patch").apply {
-                if (exists()) deleteRecursively()
-                mkdirs()
-            }
-            val unsignedApk = File(cacheDir, "unsigned.apk")
-            val signedApkDir = File(
-                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
-                "PhoenixMods"
-            ).apply { mkdirs() }
-            val signedApk = File(signedApkDir, "phoenix_patched_${System.currentTimeMillis()}.apk")
-
-            var engine = "Java / Kotlin / Web"
+            onProgress("1/4 Reading selected APK file...")
             val inputStream = context.contentResolver.openInputStream(apkUri)
                 ?: return PatchResult(false, "Cannot open selected APK file.")
 
-            onProgress("2/4 Injecting Phoenix config & stripping old signatures...")
-            ZipInputStream(BufferedInputStream(inputStream)).use { zis ->
-                ZipOutputStream(BufferedOutputStream(FileOutputStream(unsignedApk))).use { zos ->
+            onProgress("2/4 Injecting Phoenix config & stripping signatures...")
+            val result = mergeStreamsPatchAndSign(
+                context = context,
+                apkStreams = listOf(inputStream),
+                outputPrefix = "custom",
+                profileJson = profileJson,
+                isMergedSplit = false,
+                onProgress = onProgress
+            )
+            runCatching { inputStream.close() }
+            result
+        } catch (e: Exception) {
+            PatchResult(false, "Patch failed: ${e.message}")
+        }
+    }
+
+    private fun mergeStreamsPatchAndSign(
+        context: Context,
+        apkStreams: List<InputStream>,
+        outputPrefix: String,
+        profileJson: String,
+        isMergedSplit: Boolean,
+        onProgress: (String) -> Unit
+    ): PatchResult {
+        val cacheDir = File(context.cacheDir, "phoenix_patch").apply {
+            if (exists()) deleteRecursively()
+            mkdirs()
+        }
+        val unsignedApk = File(cacheDir, "unsigned.apk")
+        val signedApkDir = File(
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
+            "PhoenixMods"
+        ).apply { mkdirs() }
+        val signedApk = File(signedApkDir, "phoenix_${outputPrefix}_${System.currentTimeMillis()}.apk")
+
+        var engine = "Java / Kotlin / Web"
+        val addedEntries = HashSet<String>()
+
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(unsignedApk))).use { zos ->
+            for (stream in apkStreams) {
+                ZipInputStream(BufferedInputStream(stream)).use { zis ->
                     var entry: ZipEntry? = zis.nextEntry
                     while (entry != null) {
                         val name = entry.name
 
-                        // Detect engine while scanning
                         when {
                             name.contains("libil2cpp.so", ignoreCase = true) -> engine = "Unity (IL2CPP)"
                             name.contains("libunity.so", ignoreCase = true) && engine == "Java / Kotlin / Web" -> engine = "Unity (Mono)"
@@ -59,7 +125,6 @@ object ApkPatcher {
                             name.contains("libUE4.so", ignoreCase = true) || name.contains("libUnreal.so", ignoreCase = true) -> engine = "Unreal Engine"
                         }
 
-                        // Skip old signatures and duplicate phoenix config
                         val isSignature = name.startsWith("META-INF/", ignoreCase = true) &&
                             (name.endsWith(".SF", true) ||
                              name.endsWith(".RSA", true) ||
@@ -67,53 +132,63 @@ object ApkPatcher {
                              name.endsWith(".EC", true) ||
                              name.equals("META-INF/MANIFEST.MF", true))
 
-                        if (!isSignature && name != "assets/phoenix_mod.json") {
-                            val newEntry = ZipEntry(name)
-                            zos.putNextEntry(newEntry)
-                            zis.copyTo(zos)
-                            zos.closeEntry()
+                        if (!isSignature && name != "assets/phoenix_mod.json" && !entry.isDirectory) {
+                            if (addedEntries.add(name)) {
+                                val bytes = zis.readBytes()
+                                val newEntry = ZipEntry(name)
+                                // Keep resources.arsc uncompressed (required by Android 11+)
+                                if (name == "resources.arsc") {
+                                    newEntry.method = ZipEntry.STORED
+                                    newEntry.size = bytes.size.toLong()
+                                    newEntry.compressedSize = bytes.size.toLong()
+                                    val crc = CRC32().apply { update(bytes) }
+                                    newEntry.crc = crc.value
+                                }
+                                zos.putNextEntry(newEntry)
+                                zos.write(bytes)
+                                zos.closeEntry()
+                            }
                         }
                         zis.closeEntry()
                         entry = zis.nextEntry
                     }
-
-                    // Inject active .phoenix mod config inside APK assets
-                    val modEntry = ZipEntry("assets/phoenix_mod.json")
-                    zos.putNextEntry(modEntry)
-                    zos.write(profileJson.toByteArray(Charsets.UTF_8))
-                    zos.closeEntry()
                 }
             }
 
-            onProgress("3/4 Signing patched APK (v1 + v2)...")
-            val keyPair = loadBundledKeyPair(context)
-            val signerConfig = ApkSigner.SignerConfig.Builder(
-                "PHOENIX_DEBUG",
-                keyPair.first,
-                listOf(keyPair.second)
-            ).build()
-
-            ApkSigner.Builder(listOf(signerConfig))
-                .setInputApk(unsignedApk)
-                .setOutputApk(signedApk)
-                .setV1SigningEnabled(true)
-                .setV2SigningEnabled(true)
-                .setV3SigningEnabled(false)
-                .build()
-                .sign()
-
-            onProgress("4/4 Cleaning temp files...")
-            unsignedApk.delete()
-
-            PatchResult(
-                success = true,
-                message = "Patched & signed! Engine: $engine",
-                outputPath = signedApk.absolutePath,
-                engineDetected = engine
-            )
-        } catch (e: Exception) {
-            PatchResult(false, "Patch failed: ${e.message}")
+            // Inject active .phoenix mod config inside APK assets
+            val modEntry = ZipEntry("assets/phoenix_mod.json")
+            zos.putNextEntry(modEntry)
+            zos.write(profileJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
         }
+
+        onProgress("3/4 Signing patched APK (v1 + v2)...")
+        val keyPair = loadBundledKeyPair(context)
+        val signerConfig = ApkSigner.SignerConfig.Builder(
+            "PHOENIX_DEBUG",
+            keyPair.first,
+            listOf(keyPair.second)
+        ).build()
+
+        ApkSigner.Builder(listOf(signerConfig))
+            .setInputApk(unsignedApk)
+            .setOutputApk(signedApk)
+            .setV1SigningEnabled(true)
+            .setV2SigningEnabled(true)
+            .setV3SigningEnabled(false)
+            .build()
+            .sign()
+
+        onProgress("4/4 Cleaning temp files...")
+        unsignedApk.delete()
+
+        val splitTag = if (isMergedSplit) " (Split APKs Merged)" else ""
+        return PatchResult(
+            success = true,
+            message = "Ready$splitTag! Engine: $engine",
+            outputPath = signedApk.absolutePath,
+            engineDetected = engine
+        )
     }
 
     private fun loadBundledKeyPair(context: Context): Pair<PrivateKey, X509Certificate> {

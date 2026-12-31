@@ -37,6 +37,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.darkverse.phoenix.overlay.FloatingService
+import com.darkverse.phoenix.patcher.ApkPatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -46,7 +50,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             val context = LocalContext.current
-            PhoenixStudioV13(
+            PhoenixStudioV20(
                 onLaunchOverlay = {
                     if (!Settings.canDrawOverlays(this)) {
                         Toast.makeText(this, "Overlay permission ON karo", Toast.LENGTH_SHORT).show()
@@ -79,12 +83,13 @@ data class ReconApp(val name: String, val pkg: String, val engineHint: String, v
 
 @SuppressLint("SetJavaScriptEnabled", "UnspecifiedRegisterReceiverFlag")
 @Composable
-fun PhoenixStudioV13(
+fun PhoenixStudioV20(
     onLaunchOverlay: () -> Unit,
     onStopOverlay: () -> Unit,
     onReloadOverlay: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val bgDark = Color(0xFF0D0F14)
     val cardDark = Color(0xFF171A23)
     val accent = Color(0xFFFF6D00)
@@ -106,6 +111,20 @@ fun PhoenixStudioV13(
     // Recon Search & Filter states
     var reconSearch by remember { mutableStateOf("") }
     var onlyGamesNative by remember { mutableStateOf(false) }
+
+    // Auto-Patcher states
+    var selectedApkUri by remember { mutableStateOf<Uri?>(null) }
+    var patchStatus by remember { mutableStateOf("Pick an offline .apk to patch & sign.") }
+    var patchedOutputPath by remember { mutableStateOf<String?>(null) }
+    var isPatching by remember { mutableStateOf(false) }
+
+    val apkPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            selectedApkUri = uri
+            patchStatus = "APK Selected! Tap 'Auto-Patch & Sign'."
+            patchedOutputPath = null
+        }
+    }
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -161,7 +180,7 @@ fun PhoenixStudioV13(
             .padding(14.dp)
     ) {
         Text("PROJECT PHOENIX", color = accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Text("v1.3 Easy Universal Modder • One-Tap Presets", color = Color.Gray, fontSize = 12.sp)
+        Text("v2.0 Auto-Patcher • Builder • Recon • Web Mod", color = Color.Gray, fontSize = 12.sp)
         Spacer(modifier = Modifier.height(10.dp))
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -179,9 +198,10 @@ fun PhoenixStudioV13(
         Spacer(modifier = Modifier.height(10.dp))
 
         TabRow(selectedTabIndex = selectedTab, containerColor = cardDark, contentColor = accent) {
-            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Builder", fontSize = 12.sp) })
-            Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Recon", fontSize = 12.sp) })
-            Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Web Mod", fontSize = 12.sp) })
+            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Builder", fontSize = 11.sp) })
+            Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Patcher", fontSize = 11.sp) })
+            Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Recon", fontSize = 11.sp) })
+            Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("Web", fontSize = 11.sp) })
         }
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -296,8 +316,78 @@ fun PhoenixStudioV13(
                 }
             }
 
-            // TAB 1: Smart Recon with Search & Native Filter
+            // TAB 1: 1-Tap Auto-Patcher & Signer
             1 -> {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Card(colors = CardDefaults.cardColors(containerColor = cardDark), shape = RoundedCornerShape(12.dp)) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("1-Tap APK Auto-Patcher", color = accent, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text(
+                                "Phone se koi bhi offline .apk select karo. Phoenix uska engine scan karega, active .phoenix config andar inject karega, aur v1+v2 sign karke ready APK bana dega.",
+                                color = Color.LightGray,
+                                fontSize = 12.sp
+                            )
+
+                            Button(
+                                onClick = { apkPicker.launch("application/vnd.android.package-archive") },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF282D3C)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(if (selectedApkUri == null) "1. Pick APK File" else "APK Selected (Change)", color = Color.White)
+                            }
+
+                            Button(
+                                onClick = {
+                                    val uri = selectedApkUri
+                                    if (uri == null) {
+                                        Toast.makeText(context, "Pehle ek APK file select karo", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
+                                    isPatching = true
+                                    scope.launch {
+                                        val result = withContext(Dispatchers.IO) {
+                                            ApkPatcher.inspectAndPatch(
+                                                context = context,
+                                                apkUri = uri,
+                                                profileJson = jsonText,
+                                                onProgress = { msg ->
+                                                    patchStatus = msg
+                                                }
+                                            )
+                                        }
+                                        isPatching = false
+                                        patchStatus = result.message
+                                        patchedOutputPath = result.outputPath
+                                    }
+                                },
+                                enabled = !isPatching,
+                                colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(if (isPatching) "Patching..." else "2. Auto-Patch & Sign", color = Color.White)
+                            }
+
+                            if (isPatching) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = accent)
+                            }
+
+                            Text("Status: $patchStatus", color = Color(0xFF00FF88), fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+
+                            if (patchedOutputPath != null) {
+                                Text(
+                                    "Saved at:\n$patchedOutputPath",
+                                    color = Color.LightGray,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // TAB 2: Smart Recon with Search & Native Filter
+            2 -> {
                 val scannedApps = remember {
                     val pm = context.packageManager
                     val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
@@ -378,8 +468,8 @@ fun PhoenixStudioV13(
                 }
             }
 
-            // TAB 2: Web Game Mod Runner
-            2 -> {
+            // TAB 3: Web Game Mod Runner
+            3 -> {
                 Column(modifier = Modifier.fillMaxSize()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedTextField(

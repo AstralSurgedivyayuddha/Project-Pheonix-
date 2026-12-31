@@ -32,6 +32,11 @@ class FloatingService : Service(), Choreographer.FrameCallback {
     private var frameCount = 0
     private var lastTimeNs = 0L
 
+    companion object {
+        const val ACTION_EXEC_JS = "com.darkverse.phoenix.EXEC_JS"
+        const val EXTRA_JS_CODE = "js_code"
+    }
+
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -39,15 +44,15 @@ class FloatingService : Service(), Choreographer.FrameCallback {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         else WindowManager.LayoutParams.TYPE_PHONE
 
-        // 1. Real FPS & RAM Overlay
+        // 1. Draggable Real FPS & RAM Overlay
         fpsView = TextView(this).apply {
             text = "FPS: -- | RAM: --"
             setTextColor(Color.parseColor("#00FF88"))
             textSize = 11f
-            setPadding(18, 8, 18, 8)
+            setPadding(20, 10, 20, 10)
             background = GradientDrawable().apply {
-                cornerRadius = 16f
-                setColor(Color.parseColor("#CC0D0F14"))
+                cornerRadius = 18f
+                setColor(Color.parseColor("#DD0D0F14"))
                 setStroke(2, Color.parseColor("#00FF88"))
             }
             visibility = View.GONE
@@ -56,12 +61,12 @@ class FloatingService : Service(), Choreographer.FrameCallback {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = 24
-            y = 90
+            y = 110
         }
 
         // 2. Bubble
@@ -83,7 +88,7 @@ class FloatingService : Service(), Choreographer.FrameCallback {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = 40
-            y = 250
+            y = 320
         }
 
         // 3. Menu
@@ -101,8 +106,18 @@ class FloatingService : Service(), Choreographer.FrameCallback {
         windowManager.addView(bubbleView, bubbleParams)
         windowManager.addView(menuView, menuParams)
 
-        setupDragAndClick()
+        setupDrag(bubbleView, bubbleParams, onClick = { toggleMenu(!isMenuOpen) })
+        setupDrag(fpsView, fpsParams, onClick = null)
         Choreographer.getInstance().postFrameCallback(this)
+    }
+
+    private fun sendJsToStudio(code: String) {
+        if (code.isBlank()) return
+        val intent = Intent(ACTION_EXEC_JS).apply {
+            setPackage(packageName)
+            putExtra(EXTRA_JS_CODE, code)
+        }
+        sendBroadcast(intent)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -126,7 +141,7 @@ class FloatingService : Service(), Choreographer.FrameCallback {
                 val memInfo = ActivityManager.MemoryInfo()
                 am.getMemoryInfo(memInfo)
                 val availMb = memInfo.availMem / (1024 * 1024)
-                fpsView.text = "FPS: $fps | Free RAM: ${availMb}MB"
+                fpsView.text = "FPS: $fps | RAM: ${availMb}MB"
                 frameCount = 0
                 lastTimeNs = frameTimeNanos
             }
@@ -157,7 +172,7 @@ class FloatingService : Service(), Choreographer.FrameCallback {
         try {
             val root = JSONObject(loadActiveJson())
             layout.addView(TextView(this).apply {
-                text = "PHOENIX v1.1 • ${root.optString("profileName", "Profile")}"
+                text = "PHOENIX v1.2 • ${root.optString("profileName", "Profile")}"
                 setTextColor(Color.parseColor("#FF6D00"))
                 textSize = 14f
                 setPadding(0, 0, 0, 16)
@@ -170,6 +185,8 @@ class FloatingService : Service(), Choreographer.FrameCallback {
                 when (mod.getString("type")) {
                     "toggle" -> {
                         val isDefault = mod.optBoolean("default", false)
+                        val jsOn = mod.optString("jsOn", "")
+                        val jsOff = mod.optString("jsOff", "")
                         if (id == "fps_overlay") {
                             showFps = isDefault
                             fpsView.visibility = if (isDefault) View.VISIBLE else View.GONE
@@ -183,6 +200,8 @@ class FloatingService : Service(), Choreographer.FrameCallback {
                                     showFps = checked
                                     fpsView.visibility = if (checked) View.VISIBLE else View.GONE
                                 } else {
+                                    val code = if (checked) jsOn else jsOff
+                                    if (code.isNotBlank()) sendJsToStudio(code)
                                     Toast.makeText(
                                         this@FloatingService,
                                         "${mod.getString("label")}: ${if (checked) "ON" else "OFF"}",
@@ -197,6 +216,7 @@ class FloatingService : Service(), Choreographer.FrameCallback {
                         val minVal = mod.optInt("min", 1)
                         val maxVal = mod.optInt("max", 10)
                         val defVal = mod.optInt("default", minVal)
+                        val jsTemplate = mod.optString("js", "")
                         val tv = TextView(this).apply {
                             text = "$label: ${defVal}x"
                             setTextColor(Color.LTGRAY)
@@ -206,7 +226,11 @@ class FloatingService : Service(), Choreographer.FrameCallback {
                             progress = defVal - minVal
                             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                                 override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
-                                    tv.text = "$label: ${p + minVal}x"
+                                    val v = p + minVal
+                                    tv.text = "$label: ${v}x"
+                                    if (fromUser && jsTemplate.isNotBlank()) {
+                                        sendJsToStudio(jsTemplate.replace("\${val}", v.toString()))
+                                    }
                                 }
                                 override fun onStartTrackingTouch(s: SeekBar?) {}
                                 override fun onStopTrackingTouch(s: SeekBar?) {}
@@ -237,30 +261,34 @@ class FloatingService : Service(), Choreographer.FrameCallback {
         menuView.visibility = if (show) View.VISIBLE else View.GONE
     }
 
-    private fun setupDragAndClick() {
+    private fun setupDrag(
+        targetView: View,
+        params: WindowManager.LayoutParams,
+        onClick: (() -> Unit)?
+    ) {
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
         var initialTouchY = 0f
 
-        bubbleView.setOnTouchListener { _, event ->
+        targetView.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    initialX = bubbleParams.x
-                    initialY = bubbleParams.y
+                    initialX = params.x
+                    initialY = params.y
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    bubbleParams.x = initialX + (event.rawX - initialTouchX).toInt()
-                    bubbleParams.y = initialY + (event.rawY - initialTouchY).toInt()
-                    windowManager.updateViewLayout(bubbleView, bubbleParams)
+                    params.x = initialX + (event.rawX - initialTouchX).toInt()
+                    params.y = initialY + (event.rawY - initialTouchY).toInt()
+                    windowManager.updateViewLayout(targetView, params)
                     true
                 }
                 MotionEvent.ACTION_UP -> {
                     val moved = Math.abs(event.rawX - initialTouchX) + Math.abs(event.rawY - initialTouchY)
-                    if (moved < 15) toggleMenu(!isMenuOpen)
+                    if (moved < 15) onClick?.invoke()
                     true
                 }
                 else -> false

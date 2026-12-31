@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.darkverse.phoenix.overlay.FloatingService
 import com.darkverse.phoenix.patcher.ApkPatcher
+import com.darkverse.phoenix.patcher.HexPatchRule
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -50,7 +51,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             val context = LocalContext.current
-            PhoenixStudioV21(
+            PhoenixStudioV41(
                 onLaunchOverlay = {
                     if (!Settings.canDrawOverlays(this)) {
                         Toast.makeText(this, "Overlay permission ON karo", Toast.LENGTH_SHORT).show()
@@ -90,7 +91,7 @@ data class ReconApp(
 
 @SuppressLint("SetJavaScriptEnabled", "UnspecifiedRegisterReceiverFlag")
 @Composable
-fun PhoenixStudioV21(
+fun PhoenixStudioV41(
     onLaunchOverlay: () -> Unit,
     onStopOverlay: () -> Unit,
     onReloadOverlay: () -> Unit
@@ -110,7 +111,6 @@ fun PhoenixStudioV21(
         )
     }
 
-    // Scan installed user apps once for both Patcher & Recon
     val scannedApps = remember {
         val pm = context.packageManager
         val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
@@ -134,20 +134,28 @@ fun PhoenixStudioV21(
         }.sortedBy { it.name.lowercase() }
     }
 
-    // Easy Builder states
     var newModLabel by remember { mutableStateOf("") }
     var newModJs by remember { mutableStateOf("document.body.style.filter='invert(1)';") }
     var showRawJson by remember { mutableStateOf(false) }
 
-    // Recon Search & Filter states
     var reconSearch by remember { mutableStateOf("") }
     var onlyGamesNative by remember { mutableStateOf(false) }
 
-    // Auto-Patcher states
     var patchAppSearch by remember { mutableStateOf("") }
     var patchStatus by remember { mutableStateOf("Select any installed game below OR pick an .apk file.") }
     var patchedOutputPath by remember { mutableStateOf<String?>(null) }
     var isPatching by remember { mutableStateOf(false) }
+
+    // Optional Native .so Hex Patch fields
+    var hexLibName by remember { mutableStateOf("libil2cpp.so") }
+    var hexOffset by remember { mutableStateOf("") }
+    var hexBytes by remember { mutableStateOf("") }
+
+    fun currentHexRule(): HexPatchRule? {
+        return if (hexOffset.isNotBlank() && hexBytes.isNotBlank()) {
+            HexPatchRule(hexLibName.trim(), hexOffset.trim(), hexBytes.trim())
+        } else null
+    }
 
     val apkPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -159,6 +167,7 @@ fun PhoenixStudioV21(
                         context = context,
                         apkUri = uri,
                         profileJson = jsonText,
+                        hexRule = currentHexRule(),
                         onProgress = { msg -> patchStatus = msg }
                     )
                 }
@@ -184,7 +193,6 @@ fun PhoenixStudioV21(
         }
     }
 
-    // Web Runner State
     var webUrl by remember { mutableStateOf("https://sites.google.com/view/astralsurgedivyayuddha/full-page-embed") }
     var jsCode by remember { mutableStateOf("document.body.style.filter='contrast(1.2)';") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -223,7 +231,7 @@ fun PhoenixStudioV21(
             .padding(14.dp)
     ) {
         Text("PROJECT PHOENIX", color = accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Text("v2.1 Auto-Extractor • Split-Merger • Patcher", color = Color.Gray, fontSize = 12.sp)
+        Text("v4.1 Auto-Hook • Split-Fix • .so Hex Patcher", color = Color.Gray, fontSize = 12.sp)
         Spacer(modifier = Modifier.height(10.dp))
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -250,7 +258,6 @@ fun PhoenixStudioV21(
         Spacer(modifier = Modifier.height(10.dp))
 
         when (selectedTab) {
-            // TAB 0: Easy Visual Builder + Presets
             0 -> {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Quick Presets (1-Tap)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
@@ -286,7 +293,7 @@ fun PhoenixStudioV21(
                             OutlinedTextField(
                                 value = newModLabel,
                                 onValueChange = { newModLabel = it },
-                                label = { Text("Button Name (e.g. Invert Color)", fontSize = 12.sp) },
+                                label = { Text("Button Name (e.g. God Mode)", fontSize = 12.sp) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                                 textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 13.sp)
@@ -327,7 +334,7 @@ fun PhoenixStudioV21(
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = accent),
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text("+ Add to Floating Menu", color = Color.White) }
+                            ) { Text("+ Add to Mod Menu", color = Color.White) }
                         }
                     }
 
@@ -359,7 +366,6 @@ fun PhoenixStudioV21(
                 }
             }
 
-            // TAB 1: 1-Tap Built-in Extractor + Split Merger + Auto-Patcher
             1 -> {
                 val matchingApps = scannedApps.filter {
                     patchAppSearch.isBlank() ||
@@ -369,20 +375,49 @@ fun PhoenixStudioV21(
 
                 Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Card(colors = CardDefaults.cardColors(containerColor = cardDark), shape = RoundedCornerShape(12.dp)) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("1-Tap Extract, Merge & Patch (No ZArchiver/SAI)", color = accent, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("1-Tap Extract, Hook & Hex Patch", color = accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             Text("Status: $patchStatus", color = Color(0xFF00FF88), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                             if (isPatching) {
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = accent)
                             }
                             if (patchedOutputPath != null) {
                                 Text(
-                                    "Saved at:\n$patchedOutputPath",
+                                    "Saved:\n$patchedOutputPath",
                                     color = Color.LightGray,
                                     fontSize = 10.sp,
                                     fontFamily = FontFamily.Monospace
                                 )
                             }
+
+                            // Optional Native .so Hex Patch fields
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedTextField(
+                                    value = hexLibName,
+                                    onValueChange = { hexLibName = it },
+                                    singleLine = true,
+                                    label = { Text("Lib (.so)", fontSize = 10.sp) },
+                                    modifier = Modifier.weight(1f),
+                                    textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 11.sp)
+                                )
+                                OutlinedTextField(
+                                    value = hexOffset,
+                                    onValueChange = { hexOffset = it },
+                                    singleLine = true,
+                                    label = { Text("Offset (0x..)", fontSize = 10.sp) },
+                                    modifier = Modifier.weight(1f),
+                                    textStyle = LocalTextStyle.current.copy(color = Color(0xFF00FF88), fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                )
+                            }
+                            OutlinedTextField(
+                                value = hexBytes,
+                                onValueChange = { hexBytes = it },
+                                singleLine = true,
+                                label = { Text("Patch Hex Bytes (Optional, e.g. 00 00 A0 E3)", fontSize = 10.sp) },
+                                modifier = Modifier.fillMaxWidth(),
+                                textStyle = LocalTextStyle.current.copy(color = Color(0xFF00FF88), fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                            )
+
                             OutlinedButton(
                                 onClick = { apkPicker.launch("application/vnd.android.package-archive") },
                                 enabled = !isPatching,
@@ -397,7 +432,7 @@ fun PhoenixStudioV21(
                         value = patchAppSearch,
                         onValueChange = { patchAppSearch = it },
                         singleLine = true,
-                        label = { Text("Search installed game to auto-extract & patch...", fontSize = 12.sp) },
+                        label = { Text("Search installed game to patch...", fontSize = 12.sp) },
                         modifier = Modifier.fillMaxWidth(),
                         textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 13.sp)
                     )
@@ -418,6 +453,7 @@ fun PhoenixStudioV21(
                                                     context = context,
                                                     packageName = app.pkg,
                                                     profileJson = jsonText,
+                                                    hexRule = currentHexRule(),
                                                     onProgress = { msg -> patchStatus = msg }
                                                 )
                                             }
@@ -441,7 +477,6 @@ fun PhoenixStudioV21(
                 }
             }
 
-            // TAB 2: Smart Recon with Search & Native Filter
             2 -> {
                 val filtered = scannedApps.filter { app ->
                     val matchSearch = reconSearch.isBlank() ||
@@ -501,7 +536,6 @@ fun PhoenixStudioV21(
                 }
             }
 
-            // TAB 3: Web Game Mod Runner
             3 -> {
                 Column(modifier = Modifier.fillMaxSize()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -1,10 +1,14 @@
 package com.darkverse.phoenix
 
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.webkit.WebView
@@ -15,6 +19,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -39,7 +44,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             val context = LocalContext.current
-            PhoenixStudioV11(
+            PhoenixStudioV12(
                 onLaunchOverlay = {
                     if (!Settings.canDrawOverlays(this)) {
                         Toast.makeText(this, "Overlay permission ON karo", Toast.LENGTH_SHORT).show()
@@ -70,9 +75,9 @@ class MainActivity : ComponentActivity() {
 
 data class ReconApp(val name: String, val pkg: String, val engineHint: String, val arch: String)
 
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "UnspecifiedRegisterReceiverFlag")
 @Composable
-fun PhoenixStudioV11(
+fun PhoenixStudioV12(
     onLaunchOverlay: () -> Unit,
     onStopOverlay: () -> Unit,
     onReloadOverlay: () -> Unit
@@ -109,9 +114,26 @@ fun PhoenixStudioV11(
     }
 
     // Web Runner State
-    var webUrl by remember { mutableStateOf("https://astralsurgedivyayuddha.github.io") }
-    var jsCode by remember { mutableStateOf("document.body.style.filter='contrast(1.1)';") }
+    var webUrl by remember { mutableStateOf("https://sites.google.com/view/astralsurgedivyayuddha/full-page-embed") }
+    var jsCode by remember { mutableStateOf("document.body.style.filter='contrast(1.2)';") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    // Receive live JS commands from Floating Bubble Menu
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                val code = intent?.getStringExtra(FloatingService.EXTRA_JS_CODE) ?: return
+                webViewRef?.evaluateJavascript(code, null)
+            }
+        }
+        val filter = IntentFilter(FloatingService.ACTION_EXEC_JS)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            context.registerReceiver(receiver, filter)
+        }
+        onDispose { context.unregisterReceiver(receiver) }
+    }
 
     Column(
         modifier = Modifier
@@ -120,7 +142,7 @@ fun PhoenixStudioV11(
             .padding(14.dp)
     ) {
         Text("PROJECT PHOENIX", color = accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Text("v1.1 Modding Studio • Live FPS • Recon • Web Bridge", color = Color.Gray, fontSize = 12.sp)
+        Text("v1.2 Live JS Bridge • Draggable FPS • Inspector", color = Color.Gray, fontSize = 12.sp)
         Spacer(modifier = Modifier.height(10.dp))
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -146,7 +168,6 @@ fun PhoenixStudioV11(
         Spacer(modifier = Modifier.height(10.dp))
 
         when (selectedTab) {
-            // TAB 0: Custom .phoenix Editor & Importer
             0 -> {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -167,7 +188,7 @@ fun PhoenixStudioV11(
                     OutlinedTextField(
                         value = jsonText,
                         onValueChange = { jsonText = it },
-                        modifier = Modifier.fillMaxWidth().height(340.dp),
+                        modifier = Modifier.fillMaxWidth().height(360.dp),
                         textStyle = LocalTextStyle.current.copy(
                             color = Color(0xFF00FF88),
                             fontFamily = FontFamily.Monospace,
@@ -178,7 +199,6 @@ fun PhoenixStudioV11(
                 }
             }
 
-            // TAB 1: Real Game Recon Scanner
             1 -> {
                 val scannedApps = remember {
                     val pm = context.packageManager
@@ -201,25 +221,54 @@ fun PhoenixStudioV11(
                     }.sortedBy { it.name.lowercase() }
                 }
 
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(scannedApps) { app ->
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = cardDark),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(app.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text(app.pkg, color = Color.Gray, fontSize = 11.sp)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text("Engine: ${app.engineHint}  •  Arch: ${app.arch}", color = accent, fontSize = 12.sp)
+                val isShizukuInstalled = remember {
+                    try {
+                        context.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0)
+                        true
+                    } catch (e: Exception) {
+                        false
+                    }
+                }
+
+                Column {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = if (isShizukuInstalled) Color(0xFF0E291E) else cardDark),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                    ) {
+                        Text(
+                            text = if (isShizukuInstalled) "Shizuku: Detected (Ready for Bridge)" else "Shizuku: Not Installed (Optional)",
+                            color = if (isShizukuInstalled) Color(0xFF00FF88) else Color.LightGray,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(scannedApps) { app ->
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = cardDark),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                            data = Uri.parse("package:${app.pkg}")
+                                        }
+                                        context.startActivity(intent)
+                                    }
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Text(app.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    Text(app.pkg, color = Color.Gray, fontSize = 11.sp)
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text("Engine: ${app.engineHint} • Arch: ${app.arch} (Tap to inspect)", color = accent, fontSize = 12.sp)
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // TAB 2: HTML5 / Web Game Mod Runner
             2 -> {
                 Column(modifier = Modifier.fillMaxSize()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

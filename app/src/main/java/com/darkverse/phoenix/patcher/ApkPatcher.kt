@@ -5,10 +5,9 @@ import android.net.Uri
 import android.os.Environment
 import com.android.apksig.ApkSigner
 import java.io.*
-import java.security.KeyPairGenerator
+import java.security.KeyStore
 import java.security.PrivateKey
 import java.security.cert.X509Certificate
-import java.util.Date
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -87,8 +86,7 @@ object ApkPatcher {
             }
 
             onProgress("3/4 Signing patched APK (v1 + v2)...")
-            // Generate a self-signed debug key & sign cleanly? No external keystore needed
-            val keyPair = generateDebugKeyPair()
+            val keyPair = loadBundledKeyPair(context)
             val signerConfig = ApkSigner.SignerConfig.Builder(
                 "PHOENIX_DEBUG",
                 keyPair.first,
@@ -118,13 +116,13 @@ object ApkPatcher {
         }
     }
 
-    private fun generateDebugKeyPair(): Pair<PrivateKey, X509Certificate> {
-        val kpg = KeyPairGenerator.getInstance("RSA")
-        kpg.initialize(2048)
-        val kp = kpg.generateKeyPair()
-
-        // Minimal self-signed X509 certificate via Android's built-in BouncyCastle/Conscrypt fallback
-        val cert = SelfSignedCert.create(kp)
-        return Pair(kp.private, cert)
+    private fun loadBundledKeyPair(context: Context): Pair<PrivateKey, X509Certificate> {
+        val ks = KeyStore.getInstance(KeyStore.getDefaultType())
+        context.assets.open("phoenix.jks").use { stream ->
+            ks.load(stream, "phoenix123".toCharArray())
+        }
+        val key = ks.getKey("phoenix", "phoenix123".toCharArray()) as PrivateKey
+        val cert = ks.getCertificate("phoenix") as X509Certificate
+        return Pair(key, cert)
     }
 }

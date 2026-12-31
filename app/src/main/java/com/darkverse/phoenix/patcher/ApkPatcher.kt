@@ -136,7 +136,6 @@ object ApkPatcher {
                             if (addedEntries.add(name)) {
                                 val bytes = zis.readBytes()
                                 val newEntry = ZipEntry(name)
-                                // Keep resources.arsc uncompressed (required by Android 11+)
                                 if (name == "resources.arsc") {
                                     newEntry.method = ZipEntry.STORED
                                     newEntry.size = bytes.size.toLong()
@@ -155,7 +154,6 @@ object ApkPatcher {
                 }
             }
 
-            // Inject active .phoenix mod config inside APK assets
             val modEntry = ZipEntry("assets/phoenix_mod.json")
             zos.putNextEntry(modEntry)
             zos.write(profileJson.toByteArray(Charsets.UTF_8))
@@ -192,7 +190,7 @@ object ApkPatcher {
     }
 
     private fun loadBundledKeyPair(context: Context): Pair<PrivateKey, X509Certificate> {
-        val ks = KeyStore.getInstance(KeyStore.getDefaultType())
+        val ks = KeyStore.getInstance("PKCS12")
         context.assets.open("phoenix.jks").use { stream ->
             ks.load(stream, "phoenix123".toCharArray())
         }

@@ -1,0 +1,10 @@
+{
+  "profileName": "Universal Test Profile v1",
+  "target": "Any Game / App",
+  "mods": [
+    { "id": "god_mode", "type": "toggle", "label": "God Mode (Test Flag)", "default": false },
+    { "id": "speed_boost", "type": "toggle", "label": "Speed Boost 2x", "default": false },
+    { "id": "fps_overlay", "type": "toggle", "label": "Show FPS Counter", "default": true },
+    { "id": "damage_mult", "type": "slider", "label": "Multiplier", "min": 1, "max": 10, "default": 2 }
+  ]
+}

@@ -31,7 +31,7 @@ jobs:
             -storepass phoenix123 -keypass phoenix123 \
             -dname "CN=ProjectPhoenix,O=DarkVerse,C=IN"
 
-      - name: Compile Phoenix ModLoader DEX
+      - name: Compile Phoenix Interactive ModLoader DEX
         run: |
           mkdir -p loader_build/src/com/darkverse/loader
           cat << 'EOF' > loader_build/src/com/darkverse/loader/PhoenixLoader.java
@@ -41,11 +41,20 @@ jobs:
           import android.app.AlertDialog;
           import android.content.Context;
           import android.graphics.Color;
+          import android.graphics.Typeface;
           import android.view.Gravity;
           import android.view.View;
           import android.view.ViewGroup;
           import android.widget.Button;
+          import android.widget.CompoundButton;
           import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.Switch;
+          import android.widget.TextView;
+          import android.widget.Toast;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
           import java.io.BufferedReader;
           import java.io.InputStreamReader;
 
@@ -60,8 +69,9 @@ jobs:
                               Button btn = new Button(activity);
                               btn.setText("PX");
                               btn.setTextColor(Color.WHITE);
+                              btn.setTypeface(null, Typeface.BOLD);
                               btn.setBackgroundColor(Color.parseColor("#FFFF6D00"));
-                              btn.setAlpha(0.88f);
+                              btn.setAlpha(0.90f);
 
                               FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                                   130, 130, Gravity.TOP | Gravity.END
@@ -73,18 +83,83 @@ jobs:
                               btn.setOnClickListener(new View.OnClickListener() {
                                   @Override
                                   public void onClick(View v) {
-                                      String cfg = readConfig(activity);
-                                      new AlertDialog.Builder(activity)
-                                          .setTitle("Project Phoenix Mod")
-                                          .setMessage(cfg)
-                                          .setPositiveButton("Close", null)
-                                          .show();
+                                      showModMenu(activity);
                                   }
                               });
                               root.addView(btn);
                           } catch (Exception ignored) {}
                       }
                   });
+              }
+
+              private static void showModMenu(final Activity activity) {
+                  LinearLayout container = new LinearLayout(activity);
+                  container.setOrientation(LinearLayout.VERTICAL);
+                  container.setBackgroundColor(Color.parseColor("#FF171A23"));
+                  container.setPadding(40, 30, 40, 30);
+
+                  TextView title = new TextView(activity);
+                  title.setText("PROJECT PHOENIX v4.1");
+                  title.setTextColor(Color.parseColor("#FFFF6D00"));
+                  title.setTextSize(16f);
+                  title.setTypeface(null, Typeface.BOLD);
+                  container.addView(title);
+
+                  TextView sub = new TextView(activity);
+                  sub.setText("Active In-Game Mod Menu");
+                  sub.setTextColor(Color.LTGRAY);
+                  sub.setTextSize(11f);
+                  sub.setPadding(0, 4, 0, 20);
+                  container.addView(sub);
+
+                  String raw = readConfig(activity);
+                  try {
+                      JSONObject root = new JSONObject(raw);
+                      JSONArray mods = root.optJSONArray("mods");
+                      if (mods != null && mods.length() > 0) {
+                          for (int i = 0; i < mods.length(); i++) {
+                              JSONObject m = mods.getJSONObject(i);
+                              final String label = m.optString("label", "Mod " + (i + 1));
+                              boolean defVal = m.optBoolean("default", false);
+
+                              Switch sw = new Switch(activity);
+                              sw.setText(label);
+                              sw.setTextColor(Color.WHITE);
+                              sw.setChecked(defVal);
+                              sw.setPadding(0, 14, 0, 14);
+                              sw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                                  @Override
+                                  public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                                      Toast.makeText(
+                                          activity,
+                                          label + ": " + (isChecked ? "ON" : "OFF"),
+                                          Toast.LENGTH_SHORT
+                                      ).show();
+                                  }
+                              });
+                              container.addView(sw);
+                          }
+                      } else {
+                          TextView empty = new TextView(activity);
+                          empty.setText("No mods configured in phoenix_mod.json");
+                          empty.setTextColor(Color.GRAY);
+                          container.addView(empty);
+                      }
+                  } catch (Exception e) {
+                      TextView err = new TextView(activity);
+                      err.setText("Config loaded:\n" + raw);
+                      err.setTextColor(Color.parseColor("#FF00FF88"));
+                      err.setTextSize(11f);
+                      container.addView(err);
+                  }
+
+                  ScrollView sv = new ScrollView(activity);
+                  sv.addView(container);
+
+                  new AlertDialog.Builder(activity)
+                      .setView(sv)
+                      .setPositiveButton("Close", null)
+                      .show();
               }
 
               private static String readConfig(Context ctx) {
@@ -100,7 +175,7 @@ jobs:
                       br.close();
                       return sb.toString();
                   } catch (Exception e) {
-                      return "Phoenix Loader Active!\nNo phoenix_mod.json found.";
+                      return "{}";
                   }
               }
           }
@@ -118,5 +193,5 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Project-Phoenix-v3.0
+          name: Project-Phoenix-v4.1
           path: app/build/outputs/apk/debug/app-debug.apk

@@ -37,6 +37,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.darkverse.phoenix.overlay.FloatingService
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -44,7 +46,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             val context = LocalContext.current
-            PhoenixStudioV12(
+            PhoenixStudioV13(
                 onLaunchOverlay = {
                     if (!Settings.canDrawOverlays(this)) {
                         Toast.makeText(this, "Overlay permission ON karo", Toast.LENGTH_SHORT).show()
@@ -66,18 +68,18 @@ class MainActivity : ComponentActivity() {
                         action = "RELOAD_PROFILE"
                     }
                     startService(intent)
-                    Toast.makeText(context, "Profile Reloaded in Overlay!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Floating Menu Updated!", Toast.LENGTH_SHORT).show()
                 }
             )
         }
     }
 }
 
-data class ReconApp(val name: String, val pkg: String, val engineHint: String, val arch: String)
+data class ReconApp(val name: String, val pkg: String, val engineHint: String, val arch: String, val isNativeOrEngine: Boolean)
 
 @SuppressLint("SetJavaScriptEnabled", "UnspecifiedRegisterReceiverFlag")
 @Composable
-fun PhoenixStudioV12(
+fun PhoenixStudioV13(
     onLaunchOverlay: () -> Unit,
     onStopOverlay: () -> Unit,
     onReloadOverlay: () -> Unit
@@ -88,7 +90,6 @@ fun PhoenixStudioV12(
     val accent = Color(0xFFFF6D00)
     var selectedTab by remember { mutableStateOf(0) }
 
-    // Profile Editor State
     val activeFile = remember { File(context.filesDir, "active.phoenix") }
     var jsonText by remember {
         mutableStateOf(
@@ -96,6 +97,15 @@ fun PhoenixStudioV12(
             else context.assets.open("sample.phoenix").bufferedReader().use { it.readText() }
         )
     }
+
+    // Easy Builder states
+    var newModLabel by remember { mutableStateOf("") }
+    var newModJs by remember { mutableStateOf("document.body.style.filter='invert(1)';") }
+    var showRawJson by remember { mutableStateOf(false) }
+
+    // Recon Search & Filter states
+    var reconSearch by remember { mutableStateOf("") }
+    var onlyGamesNative by remember { mutableStateOf(false) }
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -105,7 +115,6 @@ fun PhoenixStudioV12(
                     jsonText = imported
                     activeFile.writeText(imported)
                     onReloadOverlay()
-                    Toast.makeText(context, "Profile Imported!", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
                 Toast.makeText(context, "Import Error: ${e.message}", Toast.LENGTH_SHORT).show()
@@ -118,7 +127,6 @@ fun PhoenixStudioV12(
     var jsCode by remember { mutableStateOf("document.body.style.filter='contrast(1.2)';") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    // Receive live JS commands from Floating Bubble Menu
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) {
@@ -135,6 +143,17 @@ fun PhoenixStudioV12(
         onDispose { context.unregisterReceiver(receiver) }
     }
 
+    fun applyPreset(name: String, mods: JSONArray) {
+        val root = JSONObject().apply {
+            put("profileName", name)
+            put("target", "Universal")
+            put("mods", mods)
+        }
+        jsonText = root.toString(2)
+        activeFile.writeText(jsonText)
+        onReloadOverlay()
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -142,7 +161,7 @@ fun PhoenixStudioV12(
             .padding(14.dp)
     ) {
         Text("PROJECT PHOENIX", color = accent, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Text("v1.2 Live JS Bridge • Draggable FPS • Inspector", color = Color.Gray, fontSize = 12.sp)
+        Text("v1.3 Easy Universal Modder • One-Tap Presets", color = Color.Gray, fontSize = 12.sp)
         Spacer(modifier = Modifier.height(10.dp))
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -160,7 +179,7 @@ fun PhoenixStudioV12(
         Spacer(modifier = Modifier.height(10.dp))
 
         TabRow(selectedTabIndex = selectedTab, containerColor = cardDark, contentColor = accent) {
-            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Profile", fontSize = 12.sp) })
+            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Builder", fontSize = 12.sp) })
             Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Recon", fontSize = 12.sp) })
             Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Web Mod", fontSize = 12.sp) })
         }
@@ -168,37 +187,116 @@ fun PhoenixStudioV12(
         Spacer(modifier = Modifier.height(10.dp))
 
         when (selectedTab) {
+            // TAB 0: Easy Visual Builder + Presets
             0 -> {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Quick Presets (1-Tap)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = {
+                                val arr = JSONArray().apply {
+                                    put(JSONObject().put("id", "fps_overlay").put("type", "toggle").put("label", "Show FPS & RAM").put("default", true))
+                                }
+                                applyPreset("FPS Monitor", arr)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = cardDark),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("FPS Only", color = Color(0xFF00FF88), fontSize = 11.sp) }
+
+                        Button(
+                            onClick = {
+                                val arr = JSONArray().apply {
+                                    put(JSONObject().put("id", "fps_overlay").put("type", "toggle").put("label", "Show FPS & RAM").put("default", true))
+                                    put(JSONObject().put("id", "boost").put("type", "toggle").put("label", "Visual Boost").put("default", false).put("jsOn", "document.body.style.filter='contrast(1.25) saturate(1.3)';").put("jsOff", "document.body.style.filter='none';"))
+                                    put(JSONObject().put("id", "zoom").put("type", "slider").put("label", "Zoom").put("min", 1).put("max", 3).put("default", 1).put("js", "document.body.style.zoom='\${val}';"))
+                                }
+                                applyPreset("Web Game Pack", arr)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = cardDark),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Web Pack", color = accent, fontSize = 11.sp) }
+                    }
+
+                    Card(colors = CardDefaults.cardColors(containerColor = cardDark), shape = RoundedCornerShape(12.dp)) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Add New Toggle Button (No Code)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            OutlinedTextField(
+                                value = newModLabel,
+                                onValueChange = { newModLabel = it },
+                                label = { Text("Button Name (e.g. Invert Color)", fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 13.sp)
+                            )
+                            OutlinedTextField(
+                                value = newModJs,
+                                onValueChange = { newModJs = it },
+                                label = { Text("JS Action (Optional)", fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                textStyle = LocalTextStyle.current.copy(color = Color(0xFF00FF88), fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                            )
+                            Button(
+                                onClick = {
+                                    if (newModLabel.isBlank()) {
+                                        Toast.makeText(context, "Pehle button ka naam likho", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
+                                    try {
+                                        val root = JSONObject(jsonText)
+                                        val mods = root.optJSONArray("mods") ?: JSONArray()
+                                        mods.put(JSONObject().apply {
+                                            put("id", "custom_${System.currentTimeMillis()}")
+                                            put("type", "toggle")
+                                            put("label", newModLabel.trim())
+                                            put("default", false)
+                                            put("jsOn", newModJs.trim())
+                                            put("jsOff", "document.body.style.filter='none';")
+                                        })
+                                        root.put("mods", mods)
+                                        jsonText = root.toString(2)
+                                        activeFile.writeText(jsonText)
+                                        newModLabel = ""
+                                        onReloadOverlay()
+                                    } catch (e: Exception) {
+                                        Toast.makeText(context, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("+ Add to Floating Menu", color = Color.White) }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { filePicker.launch("*/*") }, modifier = Modifier.weight(1f)) {
+                            Text("Import .phoenix", color = Color.White, fontSize = 12.sp)
+                        }
+                        OutlinedButton(onClick = { showRawJson = !showRawJson }, modifier = Modifier.weight(1f)) {
+                            Text(if (showRawJson) "Hide JSON" else "Edit JSON", color = Color.LightGray, fontSize = 12.sp)
+                        }
+                    }
+
+                    if (showRawJson) {
+                        OutlinedTextField(
+                            value = jsonText,
+                            onValueChange = { jsonText = it },
+                            modifier = Modifier.fillMaxWidth().height(240.dp),
+                            textStyle = LocalTextStyle.current.copy(color = Color(0xFF00FF88), fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                        )
                         Button(
                             onClick = {
                                 activeFile.writeText(jsonText)
                                 onReloadOverlay()
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = accent),
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Save & Reload", fontSize = 12.sp) }
-                        OutlinedButton(
-                            onClick = { filePicker.launch("*/*") },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Import File", color = Color.White, fontSize = 12.sp) }
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Save & Reload JSON") }
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = jsonText,
-                        onValueChange = { jsonText = it },
-                        modifier = Modifier.fillMaxWidth().height(360.dp),
-                        textStyle = LocalTextStyle.current.copy(
-                            color = Color(0xFF00FF88),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp
-                        ),
-                        label = { Text("active.phoenix (JSON)", color = Color.Gray) }
-                    )
                 }
             }
 
+            // TAB 1: Smart Recon with Search & Native Filter
             1 -> {
                 val scannedApps = remember {
                     val pm = context.packageManager
@@ -216,35 +314,46 @@ fun PhoenixStudioV12(
                             libs.isNotEmpty() -> "Native (${libs.size} libs)"
                             else -> "Java / Web / Kotlin"
                         }
+                        val isEngine = libs.isNotEmpty()
                         val arch = if (nativeDir.contains("64")) "arm64-v8a" else "32-bit / Universal"
-                        ReconApp(name, app.packageName, engine, arch)
+                        ReconApp(name, app.packageName, engine, arch, isEngine)
                     }.sortedBy { it.name.lowercase() }
                 }
 
-                val isShizukuInstalled = remember {
-                    try {
-                        context.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0)
-                        true
-                    } catch (e: Exception) {
-                        false
-                    }
+                val filtered = scannedApps.filter { app ->
+                    val matchSearch = reconSearch.isBlank() ||
+                        app.name.contains(reconSearch, ignoreCase = true) ||
+                        app.pkg.contains(reconSearch, ignoreCase = true)
+                    val matchFilter = !onlyGamesNative || app.isNativeOrEngine
+                    matchSearch && matchFilter
                 }
 
                 Column {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = if (isShizukuInstalled) Color(0xFF0E291E) else cardDark),
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
-                    ) {
-                        Text(
-                            text = if (isShizukuInstalled) "Shizuku: Detected (Ready for Bridge)" else "Shizuku: Not Installed (Optional)",
-                            color = if (isShizukuInstalled) Color(0xFF00FF88) else Color.LightGray,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(10.dp)
+                    OutlinedTextField(
+                        value = reconSearch,
+                        onValueChange = { reconSearch = it },
+                        singleLine = true,
+                        label = { Text("Search app or package...", fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        textStyle = LocalTextStyle.current.copy(color = Color.White, fontSize = 13.sp)
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !onlyGamesNative,
+                            onClick = { onlyGamesNative = false },
+                            label = { Text("All (${scannedApps.size})", fontSize = 12.sp) }
+                        )
+                        FilterChip(
+                            selected = onlyGamesNative,
+                            onClick = { onlyGamesNative = true },
+                            label = { Text("Games / Native", fontSize = 12.sp) }
                         )
                     }
+                    Spacer(modifier = Modifier.height(6.dp))
 
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(scannedApps) { app ->
+                        items(filtered) { app ->
                             Card(
                                 colors = CardDefaults.cardColors(containerColor = cardDark),
                                 shape = RoundedCornerShape(10.dp),
@@ -261,7 +370,7 @@ fun PhoenixStudioV12(
                                     Text(app.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                     Text(app.pkg, color = Color.Gray, fontSize = 11.sp)
                                     Spacer(modifier = Modifier.height(4.dp))
-                                    Text("Engine: ${app.engineHint} • Arch: ${app.arch} (Tap to inspect)", color = accent, fontSize = 12.sp)
+                                    Text("Engine: ${app.engineHint} • ${app.arch}", color = accent, fontSize = 12.sp)
                                 }
                             }
                         }
@@ -269,6 +378,7 @@ fun PhoenixStudioV12(
                 }
             }
 
+            // TAB 2: Web Game Mod Runner
             2 -> {
                 Column(modifier = Modifier.fillMaxSize()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

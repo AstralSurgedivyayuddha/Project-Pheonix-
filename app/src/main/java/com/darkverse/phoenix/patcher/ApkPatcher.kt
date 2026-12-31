@@ -21,6 +21,21 @@ data class PatchResult(
     val engineDetected: String = "Unknown"
 )
 
+private class CountingOutputStream(out: OutputStream) : FilterOutputStream(out) {
+    var count: Long = 0L
+        private set
+
+    override fun write(b: Int) {
+        out.write(b)
+        count++
+    }
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        out.write(b, off, len)
+        count += len
+    }
+}
+
 object ApkPatcher {
 
     fun extractMergeAndPatchInstalledApp(
@@ -42,8 +57,8 @@ object ApkPatcher {
 
             val isSplit = apkFiles.size > 1
             onProgress(
-                if (isSplit) "2/4 Merging ${apkFiles.size} split APKs + injecting mod..."
-                else "2/4 Extracting base APK + injecting mod..."
+                if (isSplit) "2/4 Merging ${apkFiles.size} split APKs + 4-byte aligning..."
+                else "2/4 Extracting base APK + 4-byte aligning..."
             )
 
             val streams = apkFiles.map { FileInputStream(it) }
@@ -73,7 +88,7 @@ object ApkPatcher {
             val inputStream = context.contentResolver.openInputStream(apkUri)
                 ?: return PatchResult(false, "Cannot open selected APK file.")
 
-            onProgress("2/4 Injecting Phoenix config & stripping signatures...")
+            onProgress("2/4 Injecting Phoenix config & aligning...")
             val result = mergeStreamsPatchAndSign(
                 context = context,
                 apkStreams = listOf(inputStream),
@@ -103,7 +118,6 @@ object ApkPatcher {
         }
         val unsignedApk = File(cacheDir, "unsigned.apk")
 
-        // Save directly in public Downloads/PhoenixMods so ZArchiver can open it without Access Denied
         val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         val signedApkDir = File(publicDownloads, "PhoenixMods").apply {
             if (!exists()) mkdirs()
@@ -113,53 +127,69 @@ object ApkPatcher {
         var engine = "Java / Kotlin / Web"
         val addedEntries = HashSet<String>()
 
-        ZipOutputStream(BufferedOutputStream(FileOutputStream(unsignedApk))).use { zos ->
-            for (stream in apkStreams) {
-                ZipInputStream(BufferedInputStream(stream)).use { zis ->
-                    var entry: ZipEntry? = zis.nextEntry
-                    while (entry != null) {
-                        val name = entry.name
+        CountingOutputStream(BufferedOutputStream(FileOutputStream(unsignedApk))).use { cos ->
+            ZipOutputStream(cos).use { zos ->
+                for (stream in apkStreams) {
+                    ZipInputStream(BufferedInputStream(stream)).use { zis ->
+                        var entry: ZipEntry? = zis.nextEntry
+                        while (entry != null) {
+                            val name = entry.name
 
-                        when {
-                            name.contains("libil2cpp.so", ignoreCase = true) -> engine = "Unity (IL2CPP)"
-                            name.contains("libunity.so", ignoreCase = true) && engine == "Java / Kotlin / Web" -> engine = "Unity (Mono)"
-                            name.contains("libgodot", ignoreCase = true) -> engine = "Godot"
-                            name.contains("libUE4.so", ignoreCase = true) || name.contains("libUnreal.so", ignoreCase = true) -> engine = "Unreal Engine"
-                        }
-
-                        val isSignature = name.startsWith("META-INF/", ignoreCase = true) &&
-                            (name.endsWith(".SF", true) ||
-                             name.endsWith(".RSA", true) ||
-                             name.endsWith(".DSA", true) ||
-                             name.endsWith(".EC", true) ||
-                             name.equals("META-INF/MANIFEST.MF", true))
-
-                        if (!isSignature && name != "assets/phoenix_mod.json" && !entry.isDirectory) {
-                            if (addedEntries.add(name)) {
-                                val bytes = zis.readBytes()
-                                val newEntry = ZipEntry(name)
-                                if (name == "resources.arsc") {
-                                    newEntry.method = ZipEntry.STORED
-                                    newEntry.size = bytes.size.toLong()
-                                    newEntry.compressedSize = bytes.size.toLong()
-                                    val crc = CRC32().apply { update(bytes) }
-                                    newEntry.crc = crc.value
-                                }
-                                zos.putNextEntry(newEntry)
-                                zos.write(bytes)
-                                zos.closeEntry()
+                            when {
+                                name.contains("libil2cpp.so", ignoreCase = true) -> engine = "Unity (IL2CPP)"
+                                name.contains("libunity.so", ignoreCase = true) && engine == "Java / Kotlin / Web" -> engine = "Unity (Mono)"
+                                name.contains("libgodot", ignoreCase = true) -> engine = "Godot"
+                                name.contains("libUE4.so", ignoreCase = true) || name.contains("libUnreal.so", ignoreCase = true) -> engine = "Unreal Engine"
                             }
+
+                            val isSignature = name.startsWith("META-INF/", ignoreCase = true) &&
+                                (name.endsWith(".SF", true) ||
+                                 name.endsWith(".RSA", true) ||
+                                 name.endsWith(".DSA", true) ||
+                                 name.endsWith(".EC", true) ||
+                                 name.equals("META-INF/MANIFEST.MF", true))
+
+                            if (!isSignature && name != "assets/phoenix_mod.json" && !entry.isDirectory) {
+                                if (addedEntries.add(name)) {
+                                    val bytes = zis.readBytes()
+                                    val mustStore = name == "resources.arsc" || name.endsWith(".so", ignoreCase = true)
+
+                                    val newEntry = ZipEntry(name)
+                                    if (mustStore) {
+                                        newEntry.method = ZipEntry.STORED
+                                        newEntry.size = bytes.size.toLong()
+                                        newEntry.compressedSize = bytes.size.toLong()
+                                        val crc = CRC32().apply { update(bytes) }
+                                        newEntry.crc = crc.value
+
+                                        // 4-byte zipalign padding for Android 11+ (16KB/4KB safe alignment for .so & resources.arsc)
+                                        val align = if (name.endsWith(".so", ignoreCase = true)) 4096L else 4L
+                                        val nameBytesLen = name.toByteArray(Charsets.UTF_8).size
+                                        val headerStart = cos.count
+                                        val dataStartWithoutExtra = headerStart + 30L + nameBytesLen
+                                        val remainder = dataStartWithoutExtra % align
+                                        if (remainder != 0L) {
+                                            val padLen = (align - remainder).toInt()
+                                            newEntry.extra = ByteArray(padLen)
+                                        }
+                                    }
+                                    zos.putNextEntry(newEntry)
+                                    zos.write(bytes)
+                                    zos.closeEntry()
+                                }
+                            }
+                            zis.closeEntry()
+                            entry = zis.nextEntry
                         }
-                        zis.closeEntry()
-                        entry = zis.nextEntry
                     }
                 }
-            }
 
-            val modEntry = ZipEntry("assets/phoenix_mod.json")
-            zos.putNextEntry(modEntry)
-            zos.write(profileJson.toByteArray(Charsets.UTF_8))
-            zos.closeEntry()
+                // Inject active .phoenix mod config inside APK assets
+                val modEntry = ZipEntry("assets/phoenix_mod.json")
+                zos.putNextEntry(modEntry)
+                zos.write(profileJson.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
         }
 
         onProgress("3/4 Signing patched APK (v1 + v2)...")
@@ -182,7 +212,7 @@ object ApkPatcher {
         onProgress("4/4 Cleaning temp files...")
         unsignedApk.delete()
 
-        val splitTag = if (isMergedSplit) " (Split APKs Merged)" else ""
+        val splitTag = if (isMergedSplit) " (Split APKs Merged + Aligned)" else " (Aligned)"
         return PatchResult(
             success = true,
             message = "Ready$splitTag! Engine: $engine",

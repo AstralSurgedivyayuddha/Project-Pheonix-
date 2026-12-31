@@ -102,10 +102,12 @@ object ApkPatcher {
             mkdirs()
         }
         val unsignedApk = File(cacheDir, "unsigned.apk")
-        val signedApkDir = File(
-            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
-            "PhoenixMods"
-        ).apply { mkdirs() }
+
+        // Save directly in public Downloads/PhoenixMods so ZArchiver can open it without Access Denied
+        val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val signedApkDir = File(publicDownloads, "PhoenixMods").apply {
+            if (!exists()) mkdirs()
+        }
         val signedApk = File(signedApkDir, "phoenix_${outputPrefix}_${System.currentTimeMillis()}.apk")
 
         var engine = "Java / Kotlin / Web"

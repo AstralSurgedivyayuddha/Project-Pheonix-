@@ -58,8 +58,8 @@ object ApkPatcher {
 
             val isSplit = apkFiles.size > 1
             onProgress(
-                if (isSplit) "2/4 Merging ${apkFiles.size} splits + patching + hooking DEX..."
-                else "2/4 Extracting base APK + patching + hooking DEX..."
+                if (isSplit) "2/4 Merging ${apkFiles.size} splits + patching + multi-hooking DEX..."
+                else "2/4 Extracting base APK + patching + multi-hooking DEX..."
             )
 
             val streams = apkFiles.map { FileInputStream(it) }
@@ -91,7 +91,7 @@ object ApkPatcher {
             val inputStream = context.contentResolver.openInputStream(apkUri)
                 ?: return PatchResult(false, "Cannot open selected APK file.")
 
-            onProgress("2/4 Fixing manifest + patching + hooking DEX...")
+            onProgress("2/4 Fixing manifest + patching + multi-hooking DEX...")
             val result = mergeStreamsPatchAndSign(
                 context = context,
                 apkStreams = listOf(inputStream),
@@ -132,7 +132,7 @@ object ApkPatcher {
         var engine = "Java / Kotlin / Web"
         val addedEntries = HashSet<String>()
         var maxDexIndex = 1
-        var wasHooked = false
+        var hookedDexCount = 0
         var wasHexPatched = false
 
         CountingOutputStream(BufferedOutputStream(FileOutputStream(unsignedApk))).use { cos ->
@@ -183,12 +183,12 @@ object ApkPatcher {
                                         }
                                     }
 
-                                    // Auto-hook first matching Activity onCreate() once
-                                    if (isDex && !wasHooked) {
+                                    // Multi-hook across ALL classesN.dex files
+                                    if (isDex) {
                                         val (hookedBytes, success) = DexHooker.hookActivityOnCreate(bytes, cacheDir)
                                         if (success) {
                                             bytes = hookedBytes
-                                            wasHooked = true
+                                            hookedDexCount++
                                         }
                                     }
 
@@ -260,7 +260,7 @@ object ApkPatcher {
         unsignedApk.delete()
 
         val hexTag = if (wasHexPatched) " + Hex Patched" else ""
-        val hookTag = if (wasHooked) " + Auto-Hooked" else " + Loader"
+        val hookTag = if (hookedDexCount > 0) " + Hooked ($hookedDexCount DEX)" else " + Loader"
         val splitTag = if (isMergedSplit) " (Split Fixed$hookTag$hexTag)" else " ($hookTag$hexTag)"
         return PatchResult(
             success = true,

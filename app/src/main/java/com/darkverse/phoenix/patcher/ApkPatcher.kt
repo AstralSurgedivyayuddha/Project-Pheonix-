@@ -134,6 +134,7 @@ object ApkPatcher {
         var maxDexIndex = 1
         var hookedDexCount = 0
         var wasHexPatched = false
+        var wasNativeInjected = false
 
         CountingOutputStream(BufferedOutputStream(FileOutputStream(unsignedApk))).use { cos ->
             ZipOutputStream(cos).use { zos ->
@@ -164,7 +165,11 @@ object ApkPatcher {
                                  name.endsWith(".EC", true) ||
                                  name.equals("META-INF/MANIFEST.MF", true))
 
-                            if (!isSignature && name != "assets/phoenix_mod.json" && !entry.isDirectory) {
+                            if (!isSignature &&
+                                name != "assets/phoenix_mod.json" &&
+                                name != "lib/arm64-v8a/libphoenix_mod.so" &&
+                                !entry.isDirectory
+                            ) {
                                 if (addedEntries.add(name)) {
                                     var bytes = zis.readBytes()
 
@@ -236,6 +241,28 @@ object ApkPatcher {
                     zos.write(loaderBytes)
                     zos.closeEntry()
                 }
+
+                // Inject Native RAM Patcher (libphoenix_mod.so) into arm64-v8a
+                runCatching {
+                    val soBytes = context.assets.open("libphoenix_mod.so").readBytes()
+                    val soName = "lib/arm64-v8a/libphoenix_mod.so"
+                    val soEntry = ZipEntry(soName).apply {
+                        method = ZipEntry.STORED
+                        size = soBytes.size.toLong()
+                        compressedSize = soBytes.size.toLong()
+                        crc = CRC32().apply { update(soBytes) }.value
+                        val nameBytesLen = soName.toByteArray(Charsets.UTF_8).size
+                        val dataStartWithoutExtra = cos.count + 30L + nameBytesLen
+                        val remainder = dataStartWithoutExtra % 4096L
+                        if (remainder != 0L) {
+                            extra = ByteArray((4096L - remainder).toInt())
+                        }
+                    }
+                    zos.putNextEntry(soEntry)
+                    zos.write(soBytes)
+                    zos.closeEntry()
+                    wasNativeInjected = true
+                }
             }
         }
 
@@ -259,9 +286,10 @@ object ApkPatcher {
         onProgress("4/4 Cleaning temp files...")
         unsignedApk.delete()
 
+        val nativeTag = if (wasNativeInjected) " + Native" else ""
         val hexTag = if (wasHexPatched) " + Hex Patched" else ""
         val hookTag = if (hookedDexCount > 0) " + Hooked ($hookedDexCount DEX)" else " + Loader"
-        val splitTag = if (isMergedSplit) " (Split Fixed$hookTag$hexTag)" else " ($hookTag$hexTag)"
+        val splitTag = if (isMergedSplit) " (Split Fixed$hookTag$nativeTag$hexTag)" else " ($hookTag$nativeTag$hexTag)"
         return PatchResult(
             success = true,
             message = "Ready$splitTag! Engine: $engine",

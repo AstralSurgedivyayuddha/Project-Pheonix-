@@ -31,12 +31,20 @@ object DexHooker {
             val opcodes = Opcodes.getDefault()
             val dexFile = DexFileFactory.loadDexFile(tempDex, opcodes)
 
-            var hooked = false
+            var hookedCount = 0
             val dexPool = DexPool(opcodes)
 
             for (classDef in dexFile.classes) {
                 val typeName = classDef.type
-                val isCandidate = !hooked && TARGET_CLASS_KEYWORDS.any { typeName.contains(it, ignoreCase = true) }
+                // Skip our own loader and AndroidX/Google internal base classes
+                val isSafeTarget = !typeName.startsWith("Lcom/darkverse/") &&
+                    !typeName.startsWith("Landroidx/") &&
+                    !typeName.startsWith("Landroid/") &&
+                    !typeName.startsWith("Lcom/google/")
+
+                val isCandidate = isSafeTarget && TARGET_CLASS_KEYWORDS.any {
+                    typeName.contains(it, ignoreCase = true)
+                }
 
                 if (isCandidate) {
                     val newMethods = mutableListOf<Method>()
@@ -85,7 +93,7 @@ object DexHooker {
                                 )
                             )
                             classModified = true
-                            hooked = true
+                            hookedCount++
                         } else {
                             newMethods.add(method)
                         }
@@ -111,7 +119,7 @@ object DexHooker {
                 }
             }
 
-            if (!hooked) {
+            if (hookedCount == 0) {
                 Pair(dexBytes, false)
             } else {
                 val dataStore = MemoryDataStore()

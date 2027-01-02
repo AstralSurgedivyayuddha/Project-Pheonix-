@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.Environment
 import com.android.apksig.ApkSigner
+import org.json.JSONObject
 import java.io.*
 import java.security.KeyStore
 import java.security.PrivateKey
@@ -58,8 +59,8 @@ object ApkPatcher {
 
             val isSplit = apkFiles.size > 1
             onProgress(
-                if (isSplit) "2/4 Merging ${apkFiles.size} splits + patching + multi-hooking DEX..."
-                else "2/4 Extracting base APK + patching + multi-hooking DEX..."
+                if (isSplit) "2/4 Merging ${apkFiles.size} splits + multi-patching..."
+                else "2/4 Extracting base APK + multi-patching..."
             )
 
             val streams = apkFiles.map { FileInputStream(it) }
@@ -91,7 +92,7 @@ object ApkPatcher {
             val inputStream = context.contentResolver.openInputStream(apkUri)
                 ?: return PatchResult(false, "Cannot open selected APK file.")
 
-            onProgress("2/4 Fixing manifest + patching + multi-hooking DEX...")
+            onProgress("2/4 Fixing manifest + multi-patching...")
             val result = mergeStreamsPatchAndSign(
                 context = context,
                 apkStreams = listOf(inputStream),
@@ -106,6 +107,27 @@ object ApkPatcher {
         } catch (e: Exception) {
             PatchResult(false, "Patch failed: ${e.message}")
         }
+    }
+
+    private fun parseRulesFromJson(profileJson: String, singleRule: HexPatchRule?): List<HexPatchRule> {
+        val rules = mutableListOf<HexPatchRule>()
+        if (singleRule != null && singleRule.libraryName.isNotBlank()) {
+            rules.add(singleRule)
+        }
+        runCatching {
+            val root = JSONObject(profileJson)
+            val mods = root.optJSONArray("mods") ?: return@runCatching
+            for (i in 0 until mods.length()) {
+                val mod = mods.optJSONObject(i) ?: continue
+                val lib = mod.optString("lib", "").trim()
+                val offset = mod.optString("offset", "").trim()
+                val hex = mod.optString("hex", "").trim()
+                if (lib.isNotBlank() && offset.isNotBlank() && hex.isNotBlank()) {
+                    rules.add(HexPatchRule(libraryName = lib, offsetHex = offset, patchBytesHex = hex))
+                }
+            }
+        }
+        return rules
     }
 
     private fun mergeStreamsPatchAndSign(
@@ -129,11 +151,12 @@ object ApkPatcher {
         }
         val signedApk = File(signedApkDir, "phoenix_${outputPrefix}_${System.currentTimeMillis()}.apk")
 
+        val allRules = parseRulesFromJson(profileJson, hexRule)
         var engine = "Java / Kotlin / Web"
         val addedEntries = HashSet<String>()
         var maxDexIndex = 1
         var hookedDexCount = 0
-        var wasHexPatched = false
+        var hexPatchCount = 0
         var wasNativeInjected = false
 
         CountingOutputStream(BufferedOutputStream(FileOutputStream(unsignedApk))).use { cos ->
@@ -177,18 +200,19 @@ object ApkPatcher {
                                         bytes = ManifestFixer.stripSplitFlags(bytes)
                                     }
 
-                                    // Apply optional Hex Patch to matching .so library
-                                    if (hexRule != null && hexRule.libraryName.isNotBlank() &&
-                                        name.endsWith(hexRule.libraryName.trim(), ignoreCase = true)
-                                    ) {
-                                        val (patchedBytes, applied) = HexPatcher.applyPatch(bytes, hexRule)
-                                        if (applied) {
-                                            bytes = patchedBytes
-                                            wasHexPatched = true
+                                    // Apply ALL matching Hex Patches from JSON
+                                    if (name.endsWith(".so", ignoreCase = true)) {
+                                        for (rule in allRules) {
+                                            if (name.endsWith(rule.libraryName.trim(), ignoreCase = true)) {
+                                                val (patchedBytes, applied) = HexPatcher.applyPatch(bytes, rule)
+                                                if (applied) {
+                                                    bytes = patchedBytes
+                                                    hexPatchCount++
+                                                }
+                                            }
                                         }
                                     }
 
-                                    // Multi-hook across ALL classesN.dex files
                                     if (isDex) {
                                         val (hookedBytes, success) = DexHooker.hookActivityOnCreate(bytes, cacheDir)
                                         if (success) {
@@ -203,13 +227,11 @@ object ApkPatcher {
                                         newEntry.method = ZipEntry.STORED
                                         newEntry.size = bytes.size.toLong()
                                         newEntry.compressedSize = bytes.size.toLong()
-                                        val crc = CRC32().apply { update(bytes) }
-                                        newEntry.crc = crc.value
+                                        newEntry.crc = CRC32().apply { update(bytes) }.value
 
                                         val align = if (name.endsWith(".so", ignoreCase = true)) 4096L else 4L
                                         val nameBytesLen = name.toByteArray(Charsets.UTF_8).size
-                                        val headerStart = cos.count
-                                        val dataStartWithoutExtra = headerStart + 30L + nameBytesLen
+                                        val dataStartWithoutExtra = cos.count + 30L + nameBytesLen
                                         val remainder = dataStartWithoutExtra % align
                                         if (remainder != 0L) {
                                             newEntry.extra = ByteArray((align - remainder).toInt())
@@ -226,23 +248,19 @@ object ApkPatcher {
                     }
                 }
 
-                // Inject active .phoenix mod config inside APK assets
                 val modEntry = ZipEntry("assets/phoenix_mod.json")
                 zos.putNextEntry(modEntry)
                 zos.write(profileJson.toByteArray(Charsets.UTF_8))
                 zos.closeEntry()
 
-                // Inject compiled interactive PhoenixLoader as next free classesN.dex
                 runCatching {
                     val loaderBytes = context.assets.open("phoenix_loader.dex").readBytes()
-                    val nextDexName = "classes${maxDexIndex + 1}.dex"
-                    val dexEntry = ZipEntry(nextDexName)
+                    val dexEntry = ZipEntry("classes${maxDexIndex + 1}.dex")
                     zos.putNextEntry(dexEntry)
                     zos.write(loaderBytes)
                     zos.closeEntry()
                 }
 
-                // Inject Native RAM Patcher (libphoenix_mod.so) into arm64-v8a
                 runCatching {
                     val soBytes = context.assets.open("libphoenix_mod.so").readBytes()
                     val soName = "lib/arm64-v8a/libphoenix_mod.so"
@@ -287,7 +305,7 @@ object ApkPatcher {
         unsignedApk.delete()
 
         val nativeTag = if (wasNativeInjected) " + Native" else ""
-        val hexTag = if (wasHexPatched) " + Hex Patched" else ""
+        val hexTag = if (hexPatchCount > 0) " + Hex Patched ($hexPatchCount)" else ""
         val hookTag = if (hookedDexCount > 0) " + Hooked ($hookedDexCount DEX)" else " + Loader"
         val splitTag = if (isMergedSplit) " (Split Fixed$hookTag$nativeTag$hexTag)" else " ($hookTag$nativeTag$hexTag)"
         return PatchResult(

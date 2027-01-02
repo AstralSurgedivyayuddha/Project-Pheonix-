@@ -123,7 +123,7 @@ object ApkPatcher {
                 val offset = mod.optString("offset", "").trim()
                 val hex = mod.optString("hex", "").trim()
                 if (lib.isNotBlank() && offset.isNotBlank() && hex.isNotBlank()) {
-                    rules.add(HexPatchRule(libraryName = lib, offsetHex = offset, patchBytesHex = hex))
+                    rules.add(HexPatchRule(libraryName = lib, hexOffset = offset, hexBytes = hex))
                 }
             }
         }

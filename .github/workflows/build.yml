@@ -1,4 +1,4 @@
-name: Build Project Phoenix APK v5.0
+name: Build Project Phoenix APK v5.1
 
 on:
   push:
@@ -70,9 +70,18 @@ jobs:
               char line[512];
               uintptr_t base = 0;
               while (fgets(line, sizeof(line), fp)) {
-                  if (strstr(line, libName)) {
+                  if (strstr(line, libName) && strstr(line, "r-xp")) {
                       base = (uintptr_t)strtoull(line, nullptr, 16);
                       break;
+                  }
+              }
+              if (base == 0) {
+                  rewind(fp);
+                  while (fgets(line, sizeof(line), fp)) {
+                      if (strstr(line, libName)) {
+                          base = (uintptr_t)strtoull(line, nullptr, 16);
+                          break;
+                      }
                   }
               }
               fclose(fp);
@@ -160,7 +169,7 @@ jobs:
           CLANG_BIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++"
           "$CLANG_BIN" -shared -fPIC -O2 native_build/phoenix_mod.cpp -llog -o app/src/main/assets/libphoenix_mod.so
 
-      - name: Compile Phoenix v5.0 Draggable ModLoader DEX
+      - name: Compile Phoenix v5.1 Draggable ModLoader DEX
         run: |
           mkdir -p loader_build/src/com/darkverse/loader
           cat << 'EOF' > loader_build/src/com/darkverse/loader/PhoenixLoader.java
@@ -169,6 +178,7 @@ jobs:
           import android.app.Activity;
           import android.app.AlertDialog;
           import android.content.Context;
+          import android.content.SharedPreferences;
           import android.graphics.Color;
           import android.graphics.Typeface;
           import android.graphics.drawable.GradientDrawable;
@@ -193,6 +203,7 @@ jobs:
 
           public class PhoenixLoader {
               private static boolean nativeReady = false;
+              private static final String PREFS_NAME = "phoenix_game_prefs";
 
               static {
                   try {
@@ -287,13 +298,15 @@ jobs:
               }
 
               private static void showModMenu(final Activity activity) {
+                  final SharedPreferences prefs = activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+
                   LinearLayout container = new LinearLayout(activity);
                   container.setOrientation(LinearLayout.VERTICAL);
                   container.setBackgroundColor(Color.parseColor("#FF12151C"));
                   container.setPadding(45, 35, 45, 35);
 
                   TextView title = new TextView(activity);
-                  title.setText("PROJECT PHOENIX v5.0");
+                  title.setText("PROJECT PHOENIX v5.1");
                   title.setTextColor(Color.parseColor("#FFFF6D00"));
                   title.setTextSize(17f);
                   title.setTypeface(null, Typeface.BOLD);
@@ -319,15 +332,17 @@ jobs:
                               final String offset = m.optString("offset", "");
                               final String hex = m.optString("hex", "");
                               boolean defVal = m.optBoolean("default", false);
+                              boolean savedState = prefs.getBoolean("toggle_" + id, defVal);
 
                               Switch sw = new Switch(activity);
                               sw.setText(label);
                               sw.setTextColor(Color.WHITE);
-                              sw.setChecked(defVal);
+                              sw.setChecked(savedState);
                               sw.setPadding(0, 16, 0, 16);
                               sw.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
                                   @Override
                                   public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                                      prefs.edit().putBoolean("toggle_" + id, isChecked).apply();
                                       String msg;
                                       if (nativeReady && !offset.isEmpty() && !hex.isEmpty()) {
                                           boolean ok = nativeToggleMod(id, lib, offset, hex, isChecked);
@@ -394,5 +409,5 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Project-Phoenix-v5.0
+          name: Project-Phoenix-v5.1
           path: app/build/outputs/apk/debug/app-debug.apk

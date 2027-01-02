@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -26,6 +27,7 @@ class FloatingService : Service(), Choreographer.FrameCallback {
     private lateinit var bubbleParams: WindowManager.LayoutParams
     private lateinit var menuParams: WindowManager.LayoutParams
     private lateinit var fpsParams: WindowManager.LayoutParams
+    private lateinit var prefs: SharedPreferences
 
     private var isMenuOpen = false
     private var showFps = false
@@ -35,10 +37,12 @@ class FloatingService : Service(), Choreographer.FrameCallback {
     companion object {
         const val ACTION_EXEC_JS = "com.darkverse.phoenix.EXEC_JS"
         const val EXTRA_JS_CODE = "js_code"
+        private const val PREFS_NAME = "phoenix_mod_states"
     }
 
     override fun onCreate() {
         super.onCreate()
+        prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -122,7 +126,9 @@ class FloatingService : Service(), Choreographer.FrameCallback {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "RELOAD_PROFILE") {
-            windowManager.removeView(menuView)
+            if (::menuView.isInitialized) {
+                runCatching { windowManager.removeView(menuView) }
+            }
             menuView = buildMenuFromActiveProfile()
             menuView.visibility = if (isMenuOpen) View.VISIBLE else View.GONE
             windowManager.addView(menuView, menuParams)
@@ -172,7 +178,7 @@ class FloatingService : Service(), Choreographer.FrameCallback {
         try {
             val root = JSONObject(loadActiveJson())
             layout.addView(TextView(this).apply {
-                text = "PHOENIX v1.2 • ${root.optString("profileName", "Profile")}"
+                text = "PHOENIX v4.2 • ${root.optString("profileName", "Profile")}"
                 setTextColor(Color.parseColor("#FF6D00"))
                 textSize = 14f
                 setPadding(0, 0, 0, 16)
@@ -181,21 +187,30 @@ class FloatingService : Service(), Choreographer.FrameCallback {
             val mods = root.getJSONArray("mods")
             for (i in 0 until mods.length()) {
                 val mod = mods.getJSONObject(i)
-                val id = mod.optString("id", "")
-                when (mod.getString("type")) {
+                val label = mod.optString("label", "Mod $i")
+                val id = mod.optString("id", label.lowercase().replace(" ", "_"))
+                val modType = mod.optString("type", "toggle")
+
+                when (modType) {
                     "toggle" -> {
-                        val isDefault = mod.optBoolean("default", false)
+                        val defaultVal = mod.optBoolean("default", false)
+                        val savedState = prefs.getBoolean("toggle_$id", defaultVal)
                         val jsOn = mod.optString("jsOn", "")
                         val jsOff = mod.optString("jsOff", "")
+
                         if (id == "fps_overlay") {
-                            showFps = isDefault
-                            fpsView.visibility = if (isDefault) View.VISIBLE else View.GONE
+                            showFps = savedState
+                            fpsView.visibility = if (savedState) View.VISIBLE else View.GONE
                         }
+
                         layout.addView(Switch(this).apply {
-                            text = mod.getString("label")
+                            text = label
                             setTextColor(Color.WHITE)
-                            isChecked = isDefault
+                            isChecked = savedState
                             setOnCheckedChangeListener { _, checked ->
+                                // Save toggle state persistently
+                                prefs.edit().putBoolean("toggle_$id", checked).apply()
+
                                 if (id == "fps_overlay") {
                                     showFps = checked
                                     fpsView.visibility = if (checked) View.VISIBLE else View.GONE
@@ -204,7 +219,7 @@ class FloatingService : Service(), Choreographer.FrameCallback {
                                     if (code.isNotBlank()) sendJsToStudio(code)
                                     Toast.makeText(
                                         this@FloatingService,
-                                        "${mod.getString("label")}: ${if (checked) "ON" else "OFF"}",
+                                        "$label: ${if (checked) "ON" else "OFF"}",
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 }
@@ -212,24 +227,27 @@ class FloatingService : Service(), Choreographer.FrameCallback {
                         })
                     }
                     "slider" -> {
-                        val label = mod.getString("label")
                         val minVal = mod.optInt("min", 1)
                         val maxVal = mod.optInt("max", 10)
                         val defVal = mod.optInt("default", minVal)
+                        val savedVal = prefs.getInt("slider_$id", defVal).coerceIn(minVal, maxVal)
                         val jsTemplate = mod.optString("js", "")
                         val tv = TextView(this).apply {
-                            text = "$label: ${defVal}x"
+                            text = "$label: ${savedVal}x"
                             setTextColor(Color.LTGRAY)
                         }
                         val seek = SeekBar(this).apply {
                             max = maxVal - minVal
-                            progress = defVal - minVal
+                            progress = savedVal - minVal
                             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                                 override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
                                     val v = p + minVal
                                     tv.text = "$label: ${v}x"
-                                    if (fromUser && jsTemplate.isNotBlank()) {
-                                        sendJsToStudio(jsTemplate.replace("\${val}", v.toString()))
+                                    if (fromUser) {
+                                        prefs.edit().putInt("slider_$id", v).apply()
+                                        if (jsTemplate.isNotBlank()) {
+                                            sendJsToStudio(jsTemplate.replace("\${val}", v.toString()))
+                                        }
                                     }
                                 }
                                 override fun onStartTrackingTouch(s: SeekBar?) {}
